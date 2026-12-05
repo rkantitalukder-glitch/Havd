@@ -63,15 +63,18 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `unauthenticated user sees google sign-in gate and zero admin or runner controls`() {
+    fun `app opens directly into runner without google sign-in or license gate`() {
         testAuthUserOverride.value = null
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("auth_gate_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("sign_in_with_google_button").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_gate_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sign_in_with_google_button").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("nav_tab_runner").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tab_extensions").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tab_vault").assertIsDisplayed()
+        composeRule.onNodeWithTag("runner_tab_1").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_admin").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_runner").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("generate_license_button").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_license").fetchSemanticsNodes().size)
     }
 
     @Test

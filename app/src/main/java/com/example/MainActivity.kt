@@ -76,6 +76,15 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 
+private const val GOOGLE_AUTH_GATE_ENABLED = false
+
+private val LOCAL_OPEN_USER = AuthenticatedUser(
+    uid = "local-open-user",
+    email = "local@autotask.app",
+    emailVerified = false,
+    displayName = "AutoTask"
+)
+
 @VisibleForTesting
 internal val testAuthUserOverride = MutableStateFlow<AuthenticatedUser?>(null)
 
@@ -109,6 +118,22 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AutoTaskAppNavigation() {
+    val testUser by testAuthUserOverride.collectAsStateWithLifecycle()
+    if (!GOOGLE_AUTH_GATE_ENABLED) {
+        val directUser = testUser ?: LOCAL_OPEN_USER
+        key(directUser.uid) {
+            AutoTaskShell(
+                currentUser = directUser,
+                onSignOut = {
+                    if (testAuthUserOverride.value != null) {
+                        testAuthUserOverride.value = null
+                    }
+                }
+            )
+        }
+        return
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -127,7 +152,6 @@ private fun AutoTaskAppNavigation() {
             manualAuthUser = firebaseUser
         }
     }
-    val testUser by testAuthUserOverride.collectAsStateWithLifecycle()
     val activeUser = testUser ?: firebaseUser ?: manualAuthUser
 
     if (activeUser == null || !activeUser.isSignedIn) {
