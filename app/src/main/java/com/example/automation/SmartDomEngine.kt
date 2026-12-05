@@ -354,27 +354,114 @@ object SmartDomEngine {
               resetHorizontalDrift(node);
               return false;
             }
-            var deltaY = cy - (ih * 0.45);
-            var scrolledAnc = false;
             var doc = node.ownerDocument || document;
             var win = doc.defaultView || window;
-            var cur = node.parentElement;
-            while (cur && cur !== doc.body && cur !== doc.documentElement) {
-              try {
-                var st = win.getComputedStyle(cur);
-                if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight + 4) {
-                  cur.scrollTop += deltaY;
-                  scrolledAnc = true;
-                  break;
+            var movedAny = false;
+            for (var pass = 0; pass < 3; pass++) {
+              var curRect = getClippedRect(node);
+              if (!curRect) break;
+              var curCy = (curRect.top + curRect.bottom) * 0.5;
+              if (curRect.top >= 12 && curRect.bottom <= ih - 12 && curCy >= safeTop && curCy <= safeBottom) break;
+              var deltaY = curCy - (ih * 0.46);
+              if (Math.abs(deltaY) < 4) break;
+              var cur = node.parentElement;
+              var scrolledThisPass = false;
+              while (cur && cur !== doc.body && cur !== doc.documentElement) {
+                try {
+                  var st = win.getComputedStyle(cur);
+                  if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight + 4) {
+                    var beforeTop = cur.scrollTop;
+                    cur.scrollTop += deltaY;
+                    if (Math.abs(cur.scrollTop - beforeTop) >= 2) {
+                      scrolledThisPass = true;
+                      movedAny = true;
+                    }
+                  }
+                } catch (e) {}
+                cur = cur.parentElement;
+              }
+              var curWin = doc.defaultView || window;
+              for (var wf = 0; wf < 3 && curWin; wf++) {
+                var rAfter = getClippedRect(node);
+                if (rAfter && rAfter.top >= 12 && rAfter.bottom <= ih - 12) break;
+                var dWin = rAfter ? ((rAfter.top + rAfter.bottom) * 0.5 - ih * 0.46) : deltaY;
+                var beforeWinY = curWin.scrollY || curWin.pageYOffset || 0;
+                try { curWin.scrollBy(0, dWin); } catch (e) {}
+                var afterWinY = curWin.scrollY || curWin.pageYOffset || 0;
+                if (Math.abs(afterWinY - beforeWinY) >= 2) {
+                  scrolledThisPass = true;
+                  movedAny = true;
                 }
-              } catch (e) {}
-              cur = cur.parentElement;
-            }
-            if (!scrolledAnc) {
-              try { win.scrollBy(0, deltaY); } catch (e) {}
+                if (curWin === window || !curWin.parent || curWin.parent === curWin) break;
+                curWin = curWin.parent;
+              }
+              if (!scrolledThisPass) break;
             }
             resetHorizontalDrift(node);
-            return true;
+            return movedAny;
+          };
+
+          var stepScrollViewport = function(direction) {
+            var dir = (typeof direction === 'number' && direction < 0) ? -1 : 1;
+            var vv = window.visualViewport;
+            var ih = (vv && vv.height > 0) ? vv.height : (window.innerHeight || 800);
+            var stepPx = Math.max(96, Math.min(220, Math.floor(ih * 0.42))) * dir;
+            var roots = getRoots();
+            var scrollers = [];
+            var seen = typeof Set !== 'undefined' ? new Set() : null;
+            var allEls = queryDeep('div, main, section, form, ul, [role="dialog"], [aria-modal="true"]', roots);
+            for (var i = 0; i < allEls.length; i++) {
+              var el = allEls[i];
+              if (!el || (seen && seen.has(el)) || !isVisible(el)) continue;
+              try {
+                var doc = el.ownerDocument || document;
+                var win = doc.defaultView || window;
+                var st = win.getComputedStyle(el);
+                if (!st || (st.overflowY !== 'auto' && st.overflowY !== 'scroll')) continue;
+                if (el.scrollHeight <= el.clientHeight + 18 || el.clientHeight < 60) continue;
+                if (seen) seen.add(el);
+                var r = el.getBoundingClientRect();
+                var inDialog = !!(el.closest && el.closest('[role="dialog"], [aria-modal="true"]'));
+                scrollers.push({
+                  el: el,
+                  area: (r.width || 1) * (r.height || 1) + (inDialog ? 1000000 : 0)
+                });
+              } catch (e) {}
+            }
+            scrollers.sort(function(a, b) { return b.area - a.area; });
+            for (var si = 0; si < scrollers.length; si++) {
+              var sc = scrollers[si].el;
+              var canDown = sc.scrollTop + sc.clientHeight < sc.scrollHeight - 4;
+              var canUp = sc.scrollTop > 4;
+              if ((dir > 0 && canDown) || (dir < 0 && canUp)) {
+                var prevTop = sc.scrollTop;
+                try {
+                  if (typeof sc.scrollBy === 'function') {
+                    sc.scrollBy({ top: stepPx, left: 0, behavior: 'smooth' });
+                  }
+                } catch (e) {}
+                if (Math.abs(sc.scrollTop - prevTop) < 2) {
+                  sc.scrollTop = prevTop + stepPx;
+                }
+                return { moved: true, atEnd: false, source: 'container' };
+              }
+            }
+            var docEl = document.scrollingElement || document.documentElement || document.body;
+            var curY = window.scrollY || window.pageYOffset || (docEl ? docEl.scrollTop : 0) || 0;
+            var maxScroll = docEl ? Math.max(0, (docEl.scrollHeight || 0) - ih) : 0;
+            if ((dir > 0 && curY < maxScroll - 4) || (dir < 0 && curY > 4)) {
+              try { window.scrollBy({ top: stepPx, left: 0, behavior: 'smooth' }); } catch (e) { try { window.scrollBy(0, stepPx); } catch (e2) {} }
+              var nextY = window.scrollY || window.pageYOffset || (docEl ? docEl.scrollTop : 0) || 0;
+              if (Math.abs(nextY - curY) < 2 && docEl) {
+                docEl.scrollTop = curY + stepPx;
+              }
+              return { moved: true, atEnd: false, source: 'window' };
+            }
+            return {
+              moved: false,
+              atEnd: (dir > 0 && curY >= maxScroll - 4) || (dir < 0 && curY <= 4),
+              source: 'none'
+            };
           };
 
           var interactiveQuery = 'a[href], button, label, [role="button"], [role="link"], [role="radio"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="switch"], [role="checkbox"], [role="listitem"], [aria-haspopup], input[type="button"], input[type="submit"], input[type="radio"], input[type="checkbox"], [tabindex]:not([tabindex="-1"])';
@@ -584,6 +671,7 @@ object SmartDomEngine {
             isTargetDisabledOrFaded: isTargetDisabledOrFaded,
             findBestHitPoint: findBestHitPoint,
             scrollIntoSafeZone: scrollIntoSafeZone,
+            stepScrollViewport: stepScrollViewport,
             findCandidate: findCandidate,
             captureState: captureState,
             assignId: assignId,
@@ -821,6 +909,16 @@ object SmartDomEngine {
                 targetDisabled: targetDisabled,
                 busy: !!(isSpinning || dialogSpinner || targetDisabled)
               });
+            })();
+        """.trimIndent()
+    }
+
+    fun buildStepScrollViewportJs(direction: Int = 1): String {
+        return """
+            (function() {
+              $ENSURE_RUNTIME_JS
+              var smart = window.__AT_SMART__;
+              return JSON.stringify(smart.stepScrollViewport($direction));
             })();
         """.trimIndent()
     }

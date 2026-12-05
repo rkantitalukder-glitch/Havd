@@ -826,5 +826,37 @@ class ExampleUnitTest {
                 isFullOverlayBusy = false
             )
         )
+
+        // 7. Display Name Is Blocklisted detection
+        assertTrue(WebViewAutomationEngine.isNameNotAllowedText("Display Name Is Blocklisted"))
+        assertTrue(WebViewAutomationEngine.isNameNotAllowedText("display name is blacklisted"))
+        assertTrue(WebViewAutomationEngine.isNameNotAllowedText("This display name is not allowed"))
+        assertFalse(WebViewAutomationEngine.isNameNotAllowedText("Name (optional) John Lewis"))
+
+        // 8. Human checkpoint menu logout trigger & labels + country OK targets + scroll helper
+        assertTrue(
+            WebViewAutomationEngine.shouldAttemptCheckpointMenuLogout(
+                humanContinueFailCount = 1,
+                isConfirmHumanVisible = true,
+                isCaptchaChallengeActive = false,
+                isExtensionChallengeVisible = false,
+                isSolved = false
+            )
+        )
+        assertFalse(
+            WebViewAutomationEngine.shouldAttemptCheckpointMenuLogout(
+                humanContinueFailCount = 1,
+                isConfirmHumanVisible = true,
+                isCaptchaChallengeActive = true,
+                isExtensionChallengeVisible = false,
+                isSolved = false
+            )
+        )
+        assertTrue(WebViewAutomationEngine.isCheckpointMenuActionLabel("Log out"))
+        assertTrue(WebViewAutomationEngine.isCheckpointMenuActionLabel("Sign out"))
+        assertFalse(WebViewAutomationEngine.isCheckpointMenuActionLabel("Download your information"))
+        assertTrue(WebViewAutomationEngine.COUNTRY_PICKER_CONFIRM_TARGETS.contains("OK"))
+        assertTrue(WebViewAutomationEngine.COUNTRY_PICKER_CONFIRM_TARGETS.contains("Save"))
+        assertTrue(com.example.automation.SmartDomEngine.buildStepScrollViewportJs(1).contains("stepScrollViewport(1)"))
     }
 }

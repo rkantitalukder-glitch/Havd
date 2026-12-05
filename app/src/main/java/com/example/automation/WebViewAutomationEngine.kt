@@ -1007,9 +1007,55 @@ class WebViewAutomationEngine(
             SignupCredentialMode.GMAIL -> "gmail.com"
         }
 
+        val COUNTRY_PICKER_CONFIRM_TARGETS = listOf(
+            "OK",
+            "Ok",
+            "Okay",
+            "Save",
+            "Done",
+            "Confirm",
+            "Apply",
+            "Continue",
+            "Update",
+            "Select",
+            "button[type=\"submit\"]"
+        )
+
+        fun isCheckpointMenuActionLabel(label: String): Boolean {
+            val norm = label.lowercase().replace(Regex("\\s+"), " ").trim()
+            return norm == "log out" || norm == "logout" || norm == "sign out" || norm == "signout"
+        }
+
+        fun shouldAttemptCheckpointMenuLogout(
+            humanContinueFailCount: Int,
+            isConfirmHumanVisible: Boolean,
+            isCaptchaChallengeActive: Boolean,
+            isExtensionChallengeVisible: Boolean,
+            isSolved: Boolean
+        ): Boolean {
+            return isConfirmHumanVisible &&
+                humanContinueFailCount >= 1 &&
+                !isCaptchaChallengeActive &&
+                !(isExtensionChallengeVisible && !isSolved)
+        }
+
         fun isNameNotAllowedText(lowerText: String): Boolean {
             val norm = lowerText.lowercase().replace('\u2018', '\'').replace('\u2019', '\'').replace(Regex("\\s+"), " ")
-            return norm.contains("name isn't allowed") ||
+            return norm.contains("blocklisted") ||
+                norm.contains("blacklisted") ||
+                norm.contains("name is blocked") ||
+                norm.contains("display name is blocked") ||
+                norm.contains("display name isn't allowed") ||
+                norm.contains("display name is not allowed") ||
+                norm.contains("invalid display name") ||
+                (norm.contains("display name") && (
+                    norm.contains("not allowed") ||
+                        norm.contains("isn't allowed") ||
+                        norm.contains("blocked") ||
+                        norm.contains("invalid") ||
+                        norm.contains("different")
+                    )) ||
+                norm.contains("name isn't allowed") ||
                 norm.contains("name is not allowed") ||
                 norm.contains("this name isn't allowed") ||
                 norm.contains("that name isn't allowed") ||
@@ -3799,15 +3845,19 @@ class WebViewAutomationEngine(
 
     private suspend fun clickElement(targets: List<String>, waitForEnabledMs: Long = 3500L): JSONObject {
         val clickScript = SmartDomEngine.buildClickElementJs(targets)
-        val deadline = System.currentTimeMillis() + waitForEnabledMs
+        val startMs = System.currentTimeMillis()
+        val deadline = startMs + waitForEnabledMs
         var lastError = "Clickable element not found"
+        var lastScrollAttemptMs = startMs
+        var scrollDirection = 1
+        var scrollStepsDone = 0
 
         while (true) {
             checkNotStopped()
             val res = evalJsJson(clickScript)
             if (res != null && res.optBoolean("ok")) {
                 if (res.optBoolean("scrolled")) {
-                    delay(10L)
+                    delay(18L)
                     val refreshed = measureElementCenterNoScroll(targets)
                     if (refreshed != null && refreshed.optBoolean("ok")) {
                         refreshed.put("preUrl", res.optString("preUrl", ""))
@@ -3822,11 +3872,29 @@ class WebViewAutomationEngine(
                 }
                 return res
             }
+            val occ = res?.optString("occludedBy", "").orEmpty()
             if (res != null) {
                 lastError = res.optString("error", lastError)
             }
-            val rem = deadline - System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            val rem = deadline - nowMs
             if (rem <= 0L) break
+
+            val shouldGentleScroll = (occ == "offscreen" || lastError.contains("not found", ignoreCase = true) || lastError.contains("clipped", ignoreCase = true)) &&
+                scrollStepsDone < 10 &&
+                rem > 140L &&
+                (nowMs - lastScrollAttemptMs >= if (occ == "offscreen") 110L else 220L)
+            if (shouldGentleScroll) {
+                lastScrollAttemptMs = nowMs
+                scrollStepsDone++
+                val scrolledStep = evalJsJson(SmartDomEngine.buildStepScrollViewportJs(scrollDirection))
+                if (scrolledStep?.optBoolean("atEnd") == true || scrolledStep?.optBoolean("moved") != true) {
+                    scrollDirection = if (scrollDirection > 0) -1 else 1
+                }
+                waitTick(rem.coerceAtMost(140L))
+                continue
+            }
+
             val activeTabs = activeRunningTabsCount.get().coerceAtLeast(1)
             waitTick(rem.coerceAtMost(if (activeTabs >= 3) 35L else 20L))
         }
@@ -5056,10 +5124,34 @@ class WebViewAutomationEngine(
             """
             (function() {
               var body = ((document.body && document.body.innerText) || '').toLowerCase();
-              var alerts = Array.from(document.querySelectorAll('[role="alert"], [aria-live], [aria-invalid="true"]'))
-                .map(function(el) { return (el.innerText || el.textContent || '').toLowerCase(); })
-                .join(' ');
-              return JSON.stringify({ combined: (body + ' ' + alerts).trim() });
+              var parts = [body];
+              var collectAlerts = function(root) {
+                if (!root || !root.querySelectorAll) return;
+                try {
+                  var nodes = root.querySelectorAll('[role="alert"], [aria-live], [aria-invalid="true"], span, p');
+                  for (var i = 0; i < nodes.length; i++) {
+                    var n = nodes[i];
+                    var t = (n.innerText || n.textContent || '').toLowerCase().trim();
+                    if (t && (t.includes('name') || t.includes('block') || t.includes('allowed') || n.matches('[role="alert"], [aria-live]'))) {
+                      parts.push(t);
+                    }
+                    if (n.getAttribute && n.getAttribute('aria-invalid') === 'true' && n.parentElement) {
+                      parts.push((n.parentElement.innerText || n.parentElement.textContent || '').toLowerCase());
+                      if (n.parentElement.parentElement) {
+                        parts.push((n.parentElement.parentElement.innerText || n.parentElement.parentElement.textContent || '').toLowerCase());
+                      }
+                    }
+                  }
+                } catch (e) {}
+                try {
+                  var all = root.querySelectorAll('*');
+                  for (var j = 0; j < Math.min(all.length, 460); j++) {
+                    if (all[j] && all[j].shadowRoot) collectAlerts(all[j].shadowRoot);
+                  }
+                } catch (e) {}
+              };
+              collectAlerts(document);
+              return JSON.stringify({ combined: parts.join(' ').trim() });
             })();
             """.trimIndent()
         ) ?: return false
@@ -7432,7 +7524,7 @@ class WebViewAutomationEngine(
                         if (r.height > 120) return false;
                         var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
                         if (!t || t.length > 90) return false;
-                        if (t === 'save' || t === 'cancel' || t === 'select your country') return false;
+                        if (t === 'ok' || t === 'okay' || t === 'save' || t === 'done' || t === 'confirm' || t === 'apply' || t === 'cancel' || t === 'select your country') return false;
                         var stripName = t.replace(/\(\+\d{1,4}\)/g, '').replace(/\s+/g, ' ').trim();
                         var exactName = (stripName === term || stripName === disp);
                         var withDial = (t.includes(term) || t.includes(disp)) && dialRe.test(t);
@@ -7537,44 +7629,115 @@ class WebViewAutomationEngine(
             }
 
             if (countryRowPicked) {
-                // Click Save / Done / Confirm button inside "Select your country" modal
-                val saveRes = runCatching {
-                    clickElement(listOf("Save", "Done", "Confirm", "Apply", "button[type=\"submit\"]"), 900L)
-                }.getOrNull()
-                waitTick(240L)
-                val stillOpen = waitForElement(listOf("Select your country", "Choose your country"), 120L) != null
-                if (stillOpen && saveRes != null) {
-                    val cx = saveRes.optDouble("cx", -1.0)
-                    val cy = saveRes.optDouble("cy", -1.0)
-                    val iw = saveRes.optDouble("iw", 0.0)
-                    val ih = saveRes.optDouble("ih", 0.0)
-                    if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                        tapWebViewAtCssPoint(cx, cy, iw, ih)
-                        waitTick(300L)
+                // Click OK / Save / Done / Confirm button inside "Select your country" modal
+                for (confirmTry in 0..2) {
+                    checkNotStopped()
+                    val saveRes = runCatching {
+                        clickElement(COUNTRY_PICKER_CONFIRM_TARGETS, 1_100L)
+                    }.getOrNull()
+                    waitTick(220L)
+                    var stillOpen = waitForElement(listOf("Select your country", "Choose your country", "Select country code"), 110L) != null
+                    if (stillOpen) {
+                        val fallbackBtn = evalJsJson(
+                            """
+                            (function() {
+                              $JS_SCROLL_IF_NEEDED
+                              var queryDeep = function(sel) {
+                                var out = [];
+                                var visit = function(root) {
+                                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                                  var all = root.querySelectorAll('*');
+                                  for (var i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                                };
+                                visit(document);
+                                return out;
+                              };
+                              var isVis = function(el) {
+                                if (!el || !el.isConnected) return false;
+                                var cur = el;
+                                while (cur && cur.nodeType === 1) {
+                                  var st = window.getComputedStyle(cur);
+                                  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                                  cur = cur.parentElement;
+                                }
+                                var r = el.getBoundingClientRect();
+                                return !!r && r.width > 18 && r.height > 16;
+                              };
+                              var btns = queryDeep('[role="dialog"] button, [aria-modal="true"] button, [role="dialog"] [role="button"], [aria-modal="true"] [role="button"], button, [role="button"], input[type="submit"]');
+                              var priority = ['ok', 'okay', 'save', 'done', 'confirm', 'apply', 'continue', 'update', 'select'];
+                              var picked = null;
+                              for (var pi = 0; pi < priority.length && !picked; pi++) {
+                                var needle = priority[pi];
+                                picked = btns.find(function(b) {
+                                  if (!isVis(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                                  var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                                  return t === needle;
+                                });
+                              }
+                              if (!picked) return JSON.stringify({ ok: false });
+                              try { picked.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(picked); }
+                              scrollIfOffscreen(picked);
+                              var r = picked.getBoundingClientRect();
+                              var vv = window.visualViewport;
+                              var ox = vv ? (vv.offsetLeft || 0) : 0;
+                              var oy = vv ? (vv.offsetTop || 0) : 0;
+                              var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                              var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                              var cx = r.left + r.width / 2;
+                              var cy = r.top + r.height / 2;
+                              var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                              try { picked.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                              try { picked.dispatchEvent(new MouseEvent('mousedown', opts)); } catch(e) {}
+                              try { picked.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                              try { picked.dispatchEvent(new MouseEvent('mouseup', opts)); } catch(e) {}
+                              try { picked.click(); } catch(e) {}
+                              return JSON.stringify({ ok: true, cx: cx - ox, cy: cy - oy, iw: iw, ih: ih });
+                            })();
+                            """.trimIndent()
+                        )
+                        val targetTap = fallbackBtn?.takeIf { it.optBoolean("ok") } ?: saveRes
+                        if (targetTap != null) {
+                            val cx = targetTap.optDouble("cx", -1.0)
+                            val cy = targetTap.optDouble("cy", -1.0)
+                            val iw = targetTap.optDouble("iw", 0.0)
+                            val ih = targetTap.optDouble("ih", 0.0)
+                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
+                                tapWebViewAtCssPoint(cx, cy, iw, ih)
+                                waitTick(260L)
+                            }
+                        }
+                        stillOpen = waitForElement(listOf("Select your country", "Choose your country", "Select country code"), 90L) != null
                     }
-                }
-                // Verify parent label now reflects the selected country
-                val verified = evalJsString(
-                    """
-                    (function() {
-                      var term = ${JSONObject.quote(searchTerm.lowercase())};
-                      var disp = ${JSONObject.quote(displayName.lowercase())};
-                      var dialDigits = ${JSONObject.quote(dialDigits)};
-                      var code = ${JSONObject.quote(code.lowercase())};
-                      var dial = ${JSONObject.quote(dial.lowercase())};
-                      var sharedDial = (dial === '+1' || dial === '+7' || dial === '+44' || dial === '+61');
-                      var dialRe = new RegExp('(?:^|\\D)\\+' + dialDigits + '(?:\\D|$)');
-                      var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
-                      if (body.includes('select your country') || body.includes('choose your country')) return 'no';
-                      if (sharedDial) {
-                        return (body.includes(term) || body.includes(disp) || new RegExp('\\b' + code + '\\b').test(body)) && dialRe.test(body) ? 'yes' : 'no';
-                      }
-                      return (body.includes(term) || body.includes(disp) || dialRe.test(body)) ? 'yes' : 'no';
-                    })();
-                    """.trimIndent()
-                )
-                if (verified == "yes") {
-                    return CountryPickerResult(hasPicker = true, matched = true)
+                    if (!stillOpen) {
+                        // Verify parent label now reflects the selected country
+                        val verified = evalJsString(
+                            """
+                            (function() {
+                              var term = ${JSONObject.quote(searchTerm.lowercase())};
+                              var disp = ${JSONObject.quote(displayName.lowercase())};
+                              var dialDigits = ${JSONObject.quote(dialDigits)};
+                              var code = ${JSONObject.quote(code.lowercase())};
+                              var dial = ${JSONObject.quote(dial.lowercase())};
+                              var sharedDial = (dial === '+1' || dial === '+7' || dial === '+44' || dial === '+61');
+                              var dialRe = new RegExp('(?:^|\\D)\\+' + dialDigits + '(?:\\D|$)');
+                              var body = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+                              if (body.includes('select your country') || body.includes('choose your country') || body.includes('select country code')) return 'no';
+                              if (sharedDial) {
+                                return (body.includes(term) || body.includes(disp) || new RegExp('\\b' + code + '\\b').test(body)) && dialRe.test(body) ? 'yes' : 'no';
+                              }
+                              return (body.includes(term) || body.includes(disp) || dialRe.test(body)) ? 'yes' : 'no';
+                            })();
+                            """.trimIndent()
+                        )
+                        if (verified == "yes") {
+                            return CountryPickerResult(hasPicker = true, matched = true)
+                        }
+                        break
+                    } else if (confirmTry < 2) {
+                        evalJsJson(SmartDomEngine.buildStepScrollViewportJs(1))
+                        waitTick(140L)
+                    }
                 }
             }
             waitTick(220L * (attempt + 1))
@@ -12260,6 +12423,18 @@ class WebViewAutomationEngine(
             } else {
                 loopState.humanContinueFailCount++
                 loopState.deadline = maxOf(loopState.deadline, System.currentTimeMillis() + 90_000L)
+                if (shouldAttemptCheckpointMenuLogout(
+                        humanContinueFailCount = loopState.humanContinueFailCount,
+                        isConfirmHumanVisible = isConfirmHumanStillVisible(),
+                        isCaptchaChallengeActive = isCaptchaChallengeActive(),
+                        isExtensionChallengeVisible = isExtensionRecaptchaChallengeVisible(),
+                        isSolved = effectiveSolvedToken
+                    ) && tryMenuLogoutRecoveryOnHumanScreen(onLog)
+                ) {
+                    loopState.humanContinueFailCount = 0
+                    loopState.deadline = maxOf(loopState.deadline, System.currentTimeMillis() + 90_000L)
+                    return ReloginStepOutcome.CONTINUE
+                }
                 if (loopState.humanContinueFailCount >= 5 &&
                     !effectiveSolvedToken &&
                     !challengeSeenHere &&
@@ -12769,14 +12944,174 @@ class WebViewAutomationEngine(
         return isJoinWaitlistText(bodyLower)
     }
 
+    private suspend fun tryMenuLogoutRecoveryOnHumanScreen(
+        onLog: (String, Boolean) -> Unit
+    ): Boolean {
+        if (!isConfirmHumanStillVisible() && !isConfirmHumanScreen()) return false
+        onLog("Confirm Human Continue did not advance — opening menu to Log out & re-login...", false)
+
+        val logoutTargets = listOf("Log out", "Sign out", "Logout", "Sign Out")
+        var logoutClicked = false
+        for (menuTry in 1..3) {
+            checkNotStopped()
+            val directLogout = evalJsJson(
+                """
+                (function() {
+                  var isVis = function(el) {
+                    if (!el || !el.isConnected) return false;
+                    var cur = el;
+                    while (cur && cur.nodeType === 1) {
+                      var st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                      cur = cur.parentElement;
+                    }
+                    var r = el.getBoundingClientRect();
+                    return !!r && r.width > 20 && r.height > 14;
+                  };
+                  var nodes = Array.from(document.querySelectorAll('button, a, [role="menuitem"], [role="button"], [tabindex="0"], div, span'));
+                  var hit = nodes.find(function(el) {
+                    if (!isVis(el)) return false;
+                    var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    return t === 'log out' || t === 'logout' || t === 'sign out' || t === 'signout';
+                  });
+                  if (!hit) return JSON.stringify({ found: false });
+                  var tap = (hit.closest && hit.closest('button, a, [role="menuitem"], [role="button"], [tabindex="0"]')) || hit;
+                  var r = tap.getBoundingClientRect();
+                  var vv = window.visualViewport;
+                  var ox = vv ? (vv.offsetLeft || 0) : 0;
+                  var oy = vv ? (vv.offsetTop || 0) : 0;
+                  var iw = (vv && vv.width > 0) ? vv.width : window.innerWidth;
+                  var ih = (vv && vv.height > 0) ? vv.height : window.innerHeight;
+                  var cx = r.left + r.width / 2;
+                  var cy = r.top + r.height / 2;
+                  var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                  try { tap.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                  try { tap.dispatchEvent(new MouseEvent('mousedown', opts)); } catch(e) {}
+                  try { tap.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                  try { tap.dispatchEvent(new MouseEvent('mouseup', opts)); } catch(e) {}
+                  try { tap.click(); } catch(e) {}
+                  return JSON.stringify({ found: true, cx: cx - ox, cy: cy - oy, iw: iw, ih: ih });
+                })();
+                """.trimIndent()
+            )
+            if (directLogout?.optBoolean("found") == true) {
+                waitTick(140L)
+                if (isConfirmHumanStillVisible()) {
+                    tapWebViewVerifiedTarget(directLogout)
+                }
+                logoutClicked = true
+                break
+            }
+
+            // Click the top-right 3-line / 3-dot menu icon
+            val menuHit = evalJsJson(
+                """
+                (function() {
+                  var isVis = function(el) {
+                    if (!el || !el.isConnected) return false;
+                    var cur = el;
+                    while (cur && cur.nodeType === 1) {
+                      var st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                      cur = cur.parentElement;
+                    }
+                    var r = el.getBoundingClientRect();
+                    return !!r && r.width >= 16 && r.height >= 16 && r.width <= 120 && r.height <= 120;
+                  };
+                  var vv = window.visualViewport;
+                  var ox = vv ? (vv.offsetLeft || 0) : 0;
+                  var oy = vv ? (vv.offsetTop || 0) : 0;
+                  var iw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || 1080);
+                  var ih = (vv && vv.height > 0) ? vv.height : (window.innerHeight || 800);
+                  var nodes = Array.from(document.querySelectorAll('button, [role="button"], a, [aria-haspopup], [tabindex="0"], div, span'));
+                  var cands = [];
+                  for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    if (!isVis(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                    var r = el.getBoundingClientRect();
+                    if (r.top < -4 || r.top > ih * 0.30 || r.right < iw * 0.62) continue;
+                    var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    var aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (t.includes('continue') || t.includes('confirm') || t.includes('log out') || t.includes('download')) continue;
+                    var clickable = el.matches('button, [role="button"], a, [aria-haspopup], [tabindex="0"]') || window.getComputedStyle(el).cursor === 'pointer';
+                    var hasIcon = !!el.querySelector('svg, path, rect, circle, i') || t === '⋮' || t === '⋯' || t === '≡' || t === '...';
+                    var ariaMenu = aria.includes('menu') || aria.includes('more') || aria.includes('option') || aria.includes('navigation') || aria.includes('setting');
+                    if (!clickable && !ariaMenu) continue;
+                    if (!hasIcon && !ariaMenu && t.length > 4) continue;
+                    var score = 0;
+                    if (ariaMenu) score += 50;
+                    if (el.matches('button, [role="button"], [aria-haspopup]')) score += 35;
+                    if (hasIcon) score += 25;
+                    if (r.top <= ih * 0.18 && r.left >= iw * 0.72) score += 25;
+                    cands.push({ el: el, score: score, area: r.width * r.height, right: r.right, top: r.top });
+                  }
+                  if (cands.length === 0) return JSON.stringify({ found: false });
+                  cands.sort(function(a, b) {
+                    if (b.score !== a.score) return b.score - a.score;
+                    if (Math.abs(a.area - b.area) > 40) return a.area - b.area;
+                    return (b.right - b.top) - (a.right - a.top);
+                  });
+                  var target = cands[0].el;
+                  var r = target.getBoundingClientRect();
+                  var cx = r.left + r.width / 2;
+                  var cy = r.top + r.height / 2;
+                  var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                  try { target.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                  try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch(e) {}
+                  try { target.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                  try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch(e) {}
+                  try { target.click(); } catch(e) {}
+                  return JSON.stringify({ found: true, cx: cx - ox, cy: cy - oy, iw: iw, ih: ih });
+                })();
+                """.trimIndent()
+            )
+            if (menuHit?.optBoolean("found") == true) {
+                waitTick(220L)
+                var appeared = waitForElement(logoutTargets, 480L)
+                if (appeared == null) {
+                    tapWebViewVerifiedTarget(menuHit)
+                    waitTick(240L)
+                    appeared = waitForElement(logoutTargets, 520L)
+                }
+                if (appeared != null) {
+                    val logoutRes = runCatching { clickElement(listOf(appeared) + logoutTargets, 900L) }.getOrNull()
+                    waitTick(200L)
+                    if (isConfirmHumanStillVisible() && logoutRes != null) {
+                        tapWebViewVerifiedTarget(logoutRes)
+                    }
+                    logoutClicked = true
+                    break
+                }
+            }
+            waitTick(180L)
+        }
+
+        if (!logoutClicked) return false
+        val leaveDeadline = System.currentTimeMillis() + 4_200L
+        while (System.currentTimeMillis() < leaveDeadline) {
+            checkNotStopped()
+            if (!isConfirmHumanStillVisible() || isMetaAccountChooserPage() || !getWebViewUrl().lowercase().contains("checkpoint")) {
+                setCaptchaNavigationLock(false)
+                lastCaptchaCheckboxClickUrl = ""
+                lastCaptchaChallengeSeenUrl = ""
+                extensionManager?.clearTabRecaptchaState(tabNumber - 1)
+                onLog("Logged out from stuck Human Verification — logging back in...", false)
+                return true
+            }
+            waitTick(140L)
+        }
+        return false
+    }
+
     private suspend fun confirmHumanAndWaitAdvance(
         callerStep: AutomationStep,
         onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit
     ): Boolean {
         val continueTargets = listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]")
-        val waitEnableEnd = System.currentTimeMillis() + 10_500L
-        while (System.currentTimeMillis() < waitEnableEnd) {
+        val waitEnableEnd = System.currentTimeMillis() + 8_500L
+        var continueClickCount = 0
+        while (System.currentTimeMillis() < waitEnableEnd && continueClickCount < 3) {
             checkNotStopped()
             stateDetector.markHeartbeat("confirm_human_enable_wait")
             if (isVerificationSelfieScreen()) {
@@ -12815,7 +13150,8 @@ class WebViewAutomationEngine(
                 continue
             }
             if (clickConfirmHumanContinueButton(allowUnchecked = true)) {
-                val postClickEnd = System.currentTimeMillis() + 4_200L
+                continueClickCount++
+                val postClickEnd = System.currentTimeMillis() + 2_600L
                 while (System.currentTimeMillis() < postClickEnd) {
                     checkNotStopped()
                     stateDetector.markHeartbeat("confirm_human_post_click")
@@ -12834,7 +13170,7 @@ class WebViewAutomationEngine(
                     waitTick(140L)
                 }
             }
-            waitTick(160L)
+            waitTick(140L)
         }
         return !isConfirmHumanStillVisible()
     }
@@ -12872,7 +13208,7 @@ class WebViewAutomationEngine(
                     if (confirmHumanAndWaitAdvance(callerStep, onStepChanged, onLog)) {
                         return true
                     }
-                    val followDeadline = System.currentTimeMillis() + 3_200L
+                    val followDeadline = System.currentTimeMillis() + 2_200L
                     while (System.currentTimeMillis() < followDeadline) {
                         checkNotStopped()
                         stateDetector.markHeartbeat("confirm_human_follow")
@@ -12893,7 +13229,11 @@ class WebViewAutomationEngine(
                     }
                     if (!isCaptchaChallengeActive() && !(isExtensionRecaptchaChallengeVisible() && !isExtensionRecaptchaSolved())) {
                         if (isConfirmHumanScreen() || isConfirmHumanStillVisible()) {
-                            confirmHumanAndWaitAdvance(callerStep, onStepChanged, onLog)
+                            if (!confirmHumanAndWaitAdvance(callerStep, onStepChanged, onLog) &&
+                                isConfirmHumanStillVisible()
+                            ) {
+                                tryMenuLogoutRecoveryOnHumanScreen(onLog)
+                            }
                         }
                         return true
                     }
@@ -14312,6 +14652,19 @@ class WebViewAutomationEngine(
                 if (uNow.contains("muse.ai") || uNow.contains("accountscenter.meta.com") || isMetaAiDestinationUrl(uNow)) break
                 if (!isPageLoading && System.currentTimeMillis() >= postVerifDeadline - 1_200L) break
                 waitTick(140L)
+            }
+            if (isMetaAccountChooserPage() ||
+                waitForElement(EMAIL_INPUT_SELECTORS + listOf("input[type=\"password\"]", "Enter password instead", "Use password instead"), 45L) != null
+            ) {
+                onLog("Re-authenticating after Human Verification logout...", false)
+                runReloginAndCheckpointFlow(
+                    ctx = ctx,
+                    logOutFirst = false,
+                    targetUrlAfter = null,
+                    onStepChanged = onStepChanged,
+                    onLog = onLog
+                )
+                onStepChanged(AutomationStep.MUSE_OTP_REDIRECT)
             }
         }
         val afterChallengeUrl = getWebViewUrl().lowercase()

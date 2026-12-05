@@ -732,10 +732,10 @@ class ExampleRobolectricTest {
         }
         val sharedStrings = zipEntries["xl/sharedStrings.xml"].orEmpty()
         val sheet1 = zipEntries["xl/worksheets/sheet1.xml"].orEmpty()
-        assertTrue(sheet1.contains("A1:F2"))
+        assertTrue(sheet1.contains("A1:E2"))
         assertTrue(sharedStrings.contains("Email"))
-        assertTrue(sharedStrings.contains("Cookies"))
+        assertFalse(sharedStrings.contains("Cookies"))
         assertTrue(sharedStrings.contains("johnsmith@temp.tf"))
-        assertTrue(sharedStrings.contains("c_user=10001; xs=secret_session_cookie; datr=abc123"))
+        assertFalse(sharedStrings.contains("c_user=10001; xs=secret_session_cookie; datr=abc123"))
     }
 }
