@@ -256,7 +256,7 @@ class AutomationReliabilityRobolectricTest {
         assertTrue(ViewportConfig.VIEWPORT_LOCK_DOCUMENT_START_JS.contains("overflow-x: clip !important"))
         assertTrue(ViewportConfig.VIEWPORT_LOCK_DOCUMENT_START_JS.contains("max-width: 100vw !important"))
         assertEquals(110L, TabThreadPool.STAGGERED_TAB_LAUNCH_DELAY_MS)
-        assertEquals(2_200L, WebViewStateDetector.DEFAULT_POLL_INTERVAL_MS)
+        assertEquals(1_250L, WebViewStateDetector.DEFAULT_POLL_INTERVAL_MS)
 
         assertEquals(
             AutomationFlowState.MUSE_AI_OTP_REQUIRED,

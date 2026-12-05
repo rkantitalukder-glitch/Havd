@@ -210,7 +210,7 @@ class WebViewAutomationEngine(
     @Volatile
     private var pendingRecoveryRunnable: Runnable? = null
     private val stateDetector = WebViewStateDetector(
-        pollIntervalMs = 1_400L,
+        pollIntervalMs = 850L,
         watchdogTimeoutMs = 45_000L,
         maxAutoRetries = 3
     )
@@ -1436,6 +1436,27 @@ class WebViewAutomationEngine(
             }
             return hasCardText || (norm.contains("sign up") && hasSignUpBtn)
         }
+
+        internal fun isExactMuseSignUpButtonLabel(rawText: String): Boolean {
+            val t = rawText.lowercase()
+                .replace('\u2018', '\'')
+                .replace('\u2019', '\'')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (t.isBlank()) return false
+            if (t.contains("meta account") || t.contains("another account") ||
+                t.contains("learn more") || t.contains("privacy") || t.contains("terms")
+            ) {
+                return false
+            }
+            return t == "sign up" || t.startsWith("sign up") || t == "continue"
+        }
+
+        internal fun shouldSkipMuseActionForSpinner(
+            isPageLoading: Boolean,
+            isActionButtonBusy: Boolean,
+            isFullOverlayBusy: Boolean
+        ): Boolean = isPageLoading || isActionButtonBusy || isFullOverlayBusy
 
         internal fun isStuckAuthRedirectingSnapshot(url: String, lowerBody: String): Boolean {
             val u = url.trim().lowercase()
@@ -3807,7 +3828,7 @@ class WebViewAutomationEngine(
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
             val activeTabs = activeRunningTabsCount.get().coerceAtLeast(1)
-            waitTick(rem.coerceAtMost(if (activeTabs >= 3) 50L else 30L))
+            waitTick(rem.coerceAtMost(if (activeTabs >= 3) 35L else 20L))
         }
         throw IllegalStateException(lastError)
     }
@@ -5520,7 +5541,7 @@ class WebViewAutomationEngine(
                 down.recycle()
             }
         }
-        delay(Random.nextLong(22L, 42L))
+        delay(Random.nextLong(16L, 30L))
         withContext(Dispatchers.Main) {
             if (!isUsableWebView(wv)) return@withContext
             val upTime = SystemClock.uptimeMillis()
@@ -11325,24 +11346,23 @@ class WebViewAutomationEngine(
 
               var queryDeep = function(sel) {
                 var out = [];
-                try { out = Array.from(document.querySelectorAll(sel)); } catch(e) {}
-                if (out.length > 0) return out;
                 var visit = function(root) {
                   if (!root || typeof root.querySelectorAll !== 'function') return;
-                  if (root !== document) {
-                    try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
-                  }
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
                   var all = root.querySelectorAll('*');
-                  var cap = Math.min(all.length, 280);
+                  var cap = Math.min(all.length, 320);
                   for (var i = 0; i < cap; i++) {
                     if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
                   }
                 };
                 visit(document);
                 return out;
               };
 
-              var btns = queryDeep('a, button, [role="button"], input[type="submit"], input[type="button"]').filter(isVis);
+              var btns = queryDeep('a, button, [role="button"], input[type="submit"], input[type="button"], [tabindex="0"]').filter(isVis);
               var btnTexts = btns.map(function(b) {
                 return (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
               });
@@ -11472,13 +11492,21 @@ class WebViewAutomationEngine(
                 (body.includes('sign up with your meta account') ||
                  body.includes('log in with your meta account') ||
                  body.includes('1 profile will have access to muse') ||
+                 (body.includes('gets it done for you') && body.includes('sign up')) ||
                  (body.includes('meta account') && body.includes('muse')));
-              var hasMuseSignUpBtn = isMuseMetaCard && btns.some(function(b) {
-                if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-                var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                if (t.includes('another account') || t.includes('learn more') || t.includes('privacy') || t.includes('terms')) return false;
-                return t === 'sign up' || (t.indexOf('sign up') === 0 && !t.includes('meta account')) || t === 'continue';
-              });
+              var hasMuseSignUpBtn = isMuseMetaCard && (
+                btns.some(function(b) {
+                  if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                  var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  if (t.includes('another account') || t.includes('learn more') || t.includes('privacy') || t.includes('terms')) return false;
+                  return t === 'sign up' || (t.indexOf('sign up') === 0 && !t.includes('meta account')) || t === 'continue';
+                }) ||
+                queryDeep('div, span, p, strong').some(function(el) {
+                  if (!isVis(el)) return false;
+                  var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  return t === 'sign up';
+                })
+              );
               var isChooser = !isMuseMetaCard && (u.includes('auth.meta.com') || u.includes('meta.com') || u.includes('meta.ai')) && !hasPasswordInput && !hasEmailInput && !hasOtpInput &&
                 (body.includes('log in with your meta account') ||
                   body.includes('choose an account') ||
@@ -12534,19 +12562,7 @@ class WebViewAutomationEngine(
             }
 
             if (st.optBoolean("isMuseMetaSignUpCard") && st.optBoolean("hasMuseSignUpBtn")) {
-                onLog("Muse 'Sign up with your Meta Account' detected — clicking Sign up within 1s...", false)
-                val signUpClick = clickMuseTopAuthControl("signup")
-                waitTick(180L, adaptive = false)
-                if (signUpClick?.optBoolean("ok") == true &&
-                    !isConfirmHumanScreen() &&
-                    !isCaptchaChallengeActive() &&
-                    !isWaitlistVisible() &&
-                    !isMetaAccountChooserPage()
-                ) {
-                    val fresh = measureElementCenterNoScroll(listOf("Sign up"))?.takeIf { it.optBoolean("ok") } ?: signUpClick
-                    tapWebViewVerifiedTarget(fresh)
-                    waitTick(180L, adaptive = false)
-                }
+                clickMuseSignUpCardResilient(onLog, maxAttempts = 3)
                 loopState.deadline = maxOf(loopState.deadline, System.currentTimeMillis() + 90_000L)
                 continue
             }
@@ -13742,60 +13758,16 @@ class WebViewAutomationEngine(
             if (!hasEmailInput && !hasOtpInput && !hasOtpPhrase) {
                 if (scrollY > 90 && (isMetaSignUpCard || topAuthTrigger.isNotBlank() || !hasAuthTrigger)) {
                     evalJs("window.scrollTo(0, 0);")
-                    waitTick(60L)
-                }
-                if (isBusySpinner || isPageLoading) {
-                    waitTick(140L)
-                    continue
-                }
-                if (hasContinueEmailBtn) {
-                    val clickRes = clickMuseTopAuthControl("email")
-                    waitTick(160L)
-                    if (!isConfirmHumanScreen() &&
-                        !isCaptchaChallengeActive() &&
-                        !isExtensionRecaptchaChallengeVisible() &&
-                        !isWaitlistVisible() &&
-                        !isPageLoading &&
-                        waitForElement(EMAIL_INPUT_SELECTORS, 90L) == null &&
-                        clickRes?.optBoolean("ok") == true
-                    ) {
-                        val freshEmailBtn = measureElementCenterNoScroll(
-                            listOf("Continue with email", "Sign in with email", "Use email")
-                        )?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) }
-                        if (freshEmailBtn != null) {
-                            tapWebViewVerifiedTarget(freshEmailBtn)
-                        }
-                    }
-                    val waitEnd = System.currentTimeMillis() + 850L
-                    while (System.currentTimeMillis() < waitEnd) {
-                        checkNotStopped()
-                        if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
-                            state.deadline = maxOf(state.deadline, System.currentTimeMillis() + 240_000L)
-                            break
-                        }
-                        if (waitForElement(EMAIL_INPUT_SELECTORS, 45L) != null) break
-                        waitTick(100L)
-                    }
-                    continue
+                    waitTick(40L, adaptive = false)
                 }
                 if (isMetaSignUpCard && hasSignUpBtn) {
-                    onLog("Clicking 'Sign up' on Muse Meta Account card...", false)
-                    clickMuseTopAuthControl("signup")
-                    waitTick(180L)
-                    if (!isConfirmHumanScreen() &&
-                        !isCaptchaChallengeActive() &&
-                        !isExtensionRecaptchaChallengeVisible() &&
-                        !isWaitlistVisible() &&
-                        !isPageLoading &&
-                        waitForElement(EMAIL_INPUT_SELECTORS, 55L) == null
-                    ) {
-                        val freshSignUp = measureElementCenterNoScroll(listOf("Sign up"))
-                            ?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) }
-                        if (freshSignUp != null) {
-                            tapWebViewVerifiedTarget(freshSignUp)
-                        }
+                    val signUpBtnBusy = museState.optBoolean("isSignUpBtnBusy")
+                    if (shouldSkipMuseActionForSpinner(isPageLoading, signUpBtnBusy, false)) {
+                        waitTick(75L, adaptive = false)
+                        continue
                     }
-                    val settleDeadline = System.currentTimeMillis() + 2_000L
+                    clickMuseSignUpCardResilient(onLog, maxAttempts = 3)
+                    val settleDeadline = System.currentTimeMillis() + 1_100L
                     while (System.currentTimeMillis() < settleDeadline) {
                         checkNotStopped()
                         if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
@@ -13810,36 +13782,81 @@ class WebViewAutomationEngine(
                                     afterProbe.optBoolean("hasEmailInput") ||
                                     afterProbe.optBoolean("hasOtpInput") ||
                                     afterProbe.optBoolean("hasOtpPhrase") ||
-                                    afterProbe.optBoolean("hasSignOut")
+                                    afterProbe.optBoolean("hasSignOut") ||
+                                    !afterProbe.optBoolean("isMetaSignUpCard")
                                 )
                         ) {
                             break
                         }
-                        waitTick(120L)
+                        waitTick(75L, adaptive = false)
+                    }
+                    continue
+                }
+                if (isBusySpinner || isPageLoading) {
+                    waitTick(90L, adaptive = false)
+                    continue
+                }
+                if (hasContinueEmailBtn) {
+                    for (emailTry in 1..2) {
+                        val clickRes = clickMuseTopAuthControl("email")
+                        waitTick(75L, adaptive = false)
+                        if (isConfirmHumanScreen() ||
+                            isCaptchaChallengeActive() ||
+                            isExtensionRecaptchaChallengeVisible() ||
+                            isWaitlistVisible() ||
+                            isPageLoading ||
+                            waitForElement(EMAIL_INPUT_SELECTORS, 55L) != null
+                        ) {
+                            break
+                        }
+                        val freshEmailBtn = measureElementCenterNoScroll(
+                            listOf("Continue with email", "Sign in with email", "Use email")
+                        )?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) } ?: clickRes?.takeIf { it.optBoolean("ok") }
+                        if (freshEmailBtn != null) {
+                            tapWebViewVerifiedTarget(freshEmailBtn)
+                            waitTick(85L, adaptive = false)
+                        }
+                        if (waitForElement(EMAIL_INPUT_SELECTORS, 45L) != null) break
+                    }
+                    val waitEnd = System.currentTimeMillis() + 520L
+                    while (System.currentTimeMillis() < waitEnd) {
+                        checkNotStopped()
+                        if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
+                            state.deadline = maxOf(state.deadline, System.currentTimeMillis() + 240_000L)
+                            break
+                        }
+                        if (waitForElement(EMAIL_INPUT_SELECTORS, 40L) != null) break
+                        waitTick(65L, adaptive = false)
                     }
                     continue
                 }
                 if (topAuthTrigger.isNotBlank()) {
-                    clickMuseTopAuthControl("top")
-                    waitTick(180L)
-                    if (!isConfirmHumanScreen() &&
-                        !isCaptchaChallengeActive() &&
-                        !isExtensionRecaptchaChallengeVisible() &&
-                        !isWaitlistVisible() &&
-                        !isPageLoading &&
-                        waitForElement(EMAIL_INPUT_SELECTORS, 55L) == null
-                    ) {
+                    for (topTry in 1..2) {
+                        val topRes = clickMuseTopAuthControl("top")
+                        waitTick(80L, adaptive = false)
+                        if (isConfirmHumanScreen() ||
+                            isCaptchaChallengeActive() ||
+                            isExtensionRecaptchaChallengeVisible() ||
+                            isWaitlistVisible() ||
+                            isPageLoading ||
+                            waitForElement(EMAIL_INPUT_SELECTORS, 45L) != null
+                        ) {
+                            break
+                        }
                         val freshTop = measureElementCenterNoScroll(
                             listOf("Continue with email", "Sign in with email", "Sign up", "Get started", "Sign in", "Log in")
-                        )?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) }
+                        )?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) } ?: topRes?.takeIf { it.optBoolean("ok") }
                         if (freshTop != null) {
                             tapWebViewVerifiedTarget(freshTop)
+                            waitTick(90L, adaptive = false)
                         }
+                        val reProbe = probeMuseOtpState()
+                        if (reProbe == null || reProbe.optString("topAuthTrigger", "") != topAuthTrigger) break
                     }
-                    waitTick(260L)
+                    waitTick(110L, adaptive = false)
                     continue
                 }
-                waitTick(180L)
+                waitTick(100L, adaptive = false)
                 continue
             }
 
@@ -13853,12 +13870,12 @@ class WebViewAutomationEngine(
                 waitTick(60L)
                 val submitTargets = listOf("Continue", "Sign in", "Log in", "Next", "Submit", "button[type=\"submit\"]")
                 val res = runCatching { clickElement(submitTargets, 750L) }.getOrNull()
-                waitTick(250L)
+                waitTick(150L, adaptive = false)
                 if (res != null) {
                     val fresh = measureElementCenter(submitTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
                 }
-                waitTick(200L)
+                waitTick(140L, adaptive = false)
                 continue
             }
 
@@ -13868,10 +13885,83 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            waitTick(140L)
+            waitTick(95L, adaptive = false)
         }
 
         throw MuseOtpRetryResetException("Timed out completing Muse AI OTP & Human Verification")
+    }
+
+    private suspend fun clickMuseSignUpCardResilient(
+        onLog: (String, Boolean) -> Unit,
+        maxAttempts: Int = 3
+    ): Boolean {
+        onLog("Muse 'Sign up with your Meta Account' detected — clicking Sign up immediately...", false)
+        for (attempt in 1..maxAttempts) {
+            checkNotStopped()
+            if (isConfirmHumanScreen() ||
+                isCaptchaChallengeActive() ||
+                isExtensionRecaptchaChallengeVisible() ||
+                isWaitlistVisible() ||
+                isMetaAccountChooserPage()
+            ) {
+                return true
+            }
+            val urlNow = getWebViewUrl().lowercase()
+            if (urlNow.contains("accountscenter.meta.com") || urlNow.contains("auth.meta.com")) {
+                return true
+            }
+            val preProbe = probeMuseOtpState()
+            if (preProbe != null && (!preProbe.optBoolean("isMetaSignUpCard") || !preProbe.optBoolean("hasSignUpBtn"))) {
+                return true
+            }
+            if (isPageLoading || preProbe?.optBoolean("isSignUpBtnBusy") == true) {
+                waitTick(70L, adaptive = false)
+                continue
+            }
+            val signUpClick = clickMuseTopAuthControl("signup")
+            waitTick(55L, adaptive = false)
+            if (isConfirmHumanScreen() ||
+                isCaptchaChallengeActive() ||
+                isExtensionRecaptchaChallengeVisible() ||
+                isWaitlistVisible() ||
+                isMetaAccountChooserPage() ||
+                isPageLoading
+            ) {
+                return true
+            }
+            val midProbe = probeMuseOtpState()
+            if (midProbe != null && (!midProbe.optBoolean("isMetaSignUpCard") || !midProbe.optBoolean("hasSignUpBtn"))) {
+                return true
+            }
+            val measured = measureElementCenterNoScroll(listOf("Sign up"))?.takeIf {
+                it.optBoolean("ok") &&
+                    it.optBoolean("onTop", true) &&
+                    isExactMuseSignUpButtonLabel(it.optString("text", ""))
+            }
+            val tapTarget = measured ?: signUpClick?.takeIf { it.optBoolean("ok") }
+            if (tapTarget != null) {
+                tapWebViewVerifiedTarget(tapTarget)
+                waitTick(85L, adaptive = false)
+            }
+            if (isConfirmHumanScreen() ||
+                isCaptchaChallengeActive() ||
+                isExtensionRecaptchaChallengeVisible() ||
+                isWaitlistVisible() ||
+                isMetaAccountChooserPage() ||
+                isPageLoading
+            ) {
+                return true
+            }
+            val postProbe = probeMuseOtpState()
+            if (postProbe == null || !postProbe.optBoolean("isMetaSignUpCard") || !postProbe.optBoolean("hasSignUpBtn")) {
+                return true
+            }
+            if (attempt < maxAttempts) {
+                onLog("Muse 'Sign up' click missed — retrying tap (${attempt + 1}/$maxAttempts)...", false)
+                waitTick(65L, adaptive = false)
+            }
+        }
+        return false
     }
 
     private suspend fun clickMuseTopAuthControl(mode: String): JSONObject? = evalJsJson(
@@ -13894,7 +13984,7 @@ class WebViewAutomationEngine(
               if (roots.indexOf(root) < 0) roots.push(root);
               try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
               var all = root.querySelectorAll('*');
-              for (var i = 0; i < Math.min(all.length, 280); i++) {
+              for (var i = 0; i < Math.min(all.length, 320); i++) {
                 if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
                 if (all[i] && all[i].tagName === 'IFRAME') {
                   try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
@@ -13904,9 +13994,22 @@ class WebViewAutomationEngine(
             visit(document);
             return out;
           };
+          var getFrameOffset = function(doc) {
+            var fx = 0, fy = 0;
+            var curWin = doc ? doc.defaultView : null;
+            while (curWin && curWin !== window && curWin.frameElement) {
+              try {
+                var fr = curWin.frameElement.getBoundingClientRect();
+                fx += fr.left;
+                fy += fr.top;
+                curWin = curWin.parent;
+              } catch(e) { break; }
+            }
+            return { x: fx, y: fy };
+          };
           var isVis = function(el) {
             if (!el || !el.isConnected || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
-            if (el.closest && el.closest('[aria-hidden="true"], [inert]')) return false;
+            if (el.closest && el.closest('[aria-hidden="true"], [inert], [aria-disabled="true"]')) return false;
             var cur = el;
             while (cur && cur.nodeType === 1) {
               var st = window.getComputedStyle(cur);
@@ -13917,14 +14020,16 @@ class WebViewAutomationEngine(
             var r = el.getBoundingClientRect();
             return r && r.width >= 20 && r.height >= 18;
           };
-          var items = queryDeep('button, [role="button"], a, input[type="submit"]').filter(isVis).map(function(el) {
-            var t = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          var blockedWords = ['use another account', 'learn more', 'privacy', 'terms', 'cookie', 'sign out', 'log out', 'pricing', 'about', 'help', 'support', 'blog', 'faq', 'docs', 'legal', 'careers', 'contact'];
+          var rawInteractive = queryDeep('button, [role="button"], a, input[type="submit"], [tabindex]:not([tabindex="-1"]), label');
+          var items = rawInteractive.filter(isVis).map(function(el) {
+            var t = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
             var href = (el.getAttribute('href') || '').toLowerCase();
             var r = el.getBoundingClientRect();
-            return { el: el, t: t, href: href, r: r, docTop: r.top + sy };
+            var fo = getFrameOffset(el.ownerDocument || document);
+            return { el: el, t: t, href: href, r: r, docTop: r.top + fo.y + sy };
           }).filter(function(item) {
             if (!item.t || item.docTop > maxDocY || item.docTop < -40) return false;
-            var blockedWords = ['use another account', 'learn more', 'privacy', 'terms', 'cookie', 'sign out', 'log out', 'pricing', 'about', 'help', 'support', 'blog', 'faq', 'docs', 'legal', 'careers', 'contact'];
             if (blockedWords.some(function(w) { return item.t.indexOf(w) >= 0; })) return false;
             if (item.href && (item.href.indexOf('/pricing') >= 0 || item.href.indexOf('/about') >= 0 || item.href.indexOf('/blog') >= 0 || item.href.indexOf('/faq') >= 0 || item.href.indexOf('/help') >= 0 || item.href.indexOf('/privacy') >= 0 || item.href.indexOf('/terms') >= 0 || item.href.indexOf('/legal') >= 0)) return false;
             return true;
@@ -13939,6 +14044,18 @@ class WebViewAutomationEngine(
             pick = items.find(function(x) { return x.t === 'sign up'; }) ||
               items.find(function(x) { return x.t.indexOf('sign up') === 0 && x.t.indexOf('meta account') < 0; }) ||
               items.find(function(x) { return x.t === 'continue'; });
+            if (!pick) {
+              var leafHits = queryDeep('div, span, p, strong').filter(isVis).map(function(el) {
+                var target = (el.closest && el.closest('button, [role="button"], a, [tabindex]:not([tabindex="-1"]), input[type="submit"]')) || el;
+                var t = (target.innerText || target.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                var r = target.getBoundingClientRect();
+                var fo = getFrameOffset(target.ownerDocument || document);
+                return { el: target, t: t, href: '', r: r, docTop: r.top + fo.y + sy };
+              }).filter(function(item) {
+                return (item.t === 'sign up' || item.t === 'continue') && item.docTop >= -40 && item.docTop <= maxDocY && item.r.height <= 96;
+              });
+              if (leafHits.length > 0) pick = leafHits[leafHits.length - 1];
+            }
           } else {
             pick = items.find(function(x) {
               return x.t.indexOf('continue with email') >= 0 || x.t.indexOf('sign in with email') >= 0 || x.t.indexOf('use email') >= 0;
@@ -13959,16 +14076,17 @@ class WebViewAutomationEngine(
           }
           var doc = el.ownerDocument || document;
           var win = doc.defaultView || window;
-          var cx = r.left + r.width / 2;
-          var cy = r.top + r.height / 2;
+          var fo = getFrameOffset(doc);
+          var localCx = r.left + r.width / 2;
+          var localCy = r.top + r.height / 2;
           var topEl = null;
-          try { topEl = doc.elementFromPoint(cx, cy); } catch(e) {}
+          try { topEl = doc.elementFromPoint(localCx, localCy); } catch(e) {}
           var onTop = !topEl || el === topEl || el.contains(topEl) || topEl.contains(el);
-          var opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX: cx, clientY: cy, button: 0 };
+          var opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX: localCx, clientY: localCy, button: 0 };
           try { el.focus({ preventScroll: true }); } catch(e) {}
           try {
             if (typeof win.Touch !== 'undefined' && typeof win.TouchEvent !== 'undefined') {
-              var tObj = new win.Touch({ identifier: 1, target: el, clientX: cx, clientY: cy, pageX: cx + win.scrollX, pageY: cy + win.scrollY });
+              var tObj = new win.Touch({ identifier: 1, target: el, clientX: localCx, clientY: localCy, pageX: localCx + win.scrollX, pageY: localCy + win.scrollY });
               el.dispatchEvent(new win.TouchEvent('touchstart', { bubbles: true, cancelable: true, composed: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
               el.dispatchEvent(new win.TouchEvent('touchend', { bubbles: true, cancelable: true, composed: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
             }
@@ -13978,7 +14096,21 @@ class WebViewAutomationEngine(
           try { el.dispatchEvent(new win.PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
           try { el.dispatchEvent(new win.MouseEvent('mouseup', opts)); } catch(e) {}
           try { el.click(); } catch(e) {}
-          return JSON.stringify({ ok: true, onTop: onTop, label: pick.t, cx: cx - ox, cy: cy - oy, iw: iw, ih: ih });
+          var absCx = localCx + fo.x - ox;
+          var absCy = localCy + fo.y - oy;
+          return JSON.stringify({
+            ok: true,
+            onTop: onTop,
+            label: pick.t,
+            cx: absCx,
+            cy: absCy,
+            left: r.left + fo.x - ox,
+            top: r.top + fo.y - oy,
+            right: r.right + fo.x - ox,
+            bottom: r.bottom + fo.y - oy,
+            iw: iw,
+            ih: ih
+          });
         })();
         """.trimIndent()
     )
@@ -14050,25 +14182,39 @@ class WebViewAutomationEngine(
             var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
             return !isOtpField(el) && t !== 'password' && (t === 'email' || ac === 'email' || meta.includes('email') || meta.includes('username'));
           });
-          var btns = queryDeep('a, button, [role="button"], input[type="submit"]').filter(isVis);
+          var btns = queryDeep('a, button, [role="button"], input[type="submit"], [tabindex="0"]').filter(isVis);
           var btnInfos = btns.map(function(b) {
-            var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
             var r = b.getBoundingClientRect();
-            return { t: t, docTop: r.top + sy };
+            return { el: b, t: t, docTop: r.top + sy };
           });
           var btnTexts = btnInfos.map(function(x) { return x.t; });
-          var topBtnTexts = btnInfos.filter(function(x) { return x.docTop >= -40 && x.docTop <= maxDocY; }).map(function(x) { return x.t; });
+          var topBtnInfos = btnInfos.filter(function(x) { return x.docTop >= -40 && x.docTop <= maxDocY; });
+          var topBtnTexts = topBtnInfos.map(function(x) { return x.t; });
           var hasSignOut = btnTexts.some(function(t) { return t === 'sign out' || t === 'log out' || t === 'logout'; }) ||
             body.includes('sign out') || body.includes('log out') || body.includes('my library') || body.includes('upload video');
           var isMetaSignUpCard = u.includes('muse.ai') && (
             body.includes('sign up with your meta account') ||
             body.includes('log in with your meta account') ||
             body.includes('1 profile will have access to muse') ||
+            (body.includes('gets it done for you') && body.includes('sign up')) ||
             body.includes('use another account')
           );
-          var hasSignUpBtn = topBtnTexts.some(function(t) {
-            return t === 'sign up' || (t.indexOf('sign up') === 0 && !t.includes('meta account')) || t === 'continue';
+          var signUpBtnInfo = topBtnInfos.find(function(x) {
+            return x.t === 'sign up' || (x.t.indexOf('sign up') === 0 && !x.t.includes('meta account')) || x.t === 'continue';
           });
+          var hasSignUpTextLeaf = isMetaSignUpCard && !signUpBtnInfo && queryDeep('div, span, p, strong').some(function(el) {
+            if (!isVis(el)) return false;
+            var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            return t === 'sign up';
+          });
+          var hasSignUpBtn = !!signUpBtnInfo || hasSignUpTextLeaf;
+          var isSignUpBtnBusy = !!(signUpBtnInfo && signUpBtnInfo.el && (
+            signUpBtnInfo.el.disabled ||
+            signUpBtnInfo.el.getAttribute('aria-disabled') === 'true' ||
+            signUpBtnInfo.el.getAttribute('aria-busy') === 'true' ||
+            (signUpBtnInfo.el.querySelector && signUpBtnInfo.el.querySelector('[role="progressbar"], [aria-busy="true"], [class*="spinner" i]'))
+          ));
           var hasContinueEmailBtn = topBtnTexts.some(function(t) {
             return t.includes('continue with email') || t.includes('sign in with email') || t.includes('use email') || t.includes('log in with email');
           });
@@ -14081,7 +14227,14 @@ class WebViewAutomationEngine(
             var t = (b.innerText || b.textContent || b.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
             return t === 'confirm' || t === 'verify' || t === 'use password instead';
           });
-          var isBusySpinner = queryDeep('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"], [class*="spinner" i]').some(isVis);
+          var visibleSpinners = queryDeep('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"], [class*="spinner" i]').filter(isVis);
+          var isBusySpinner = visibleSpinners.some(function(sp) {
+            if (isMetaSignUpCard && hasSignUpBtn) {
+              var sr = sp.getBoundingClientRect();
+              if (sr && sr.width <= 44 && sr.height <= 44) return false;
+            }
+            return true;
+          });
           var hasOtpPhrase = body.includes('enter your code') || body.includes('enter code') || body.includes('enter the code') ||
             body.includes('verification code') || body.includes('check your email') || body.includes('to confirm your account') ||
             body.includes('we emailed you') || body.includes('sent a code') || body.includes('resend code') ||
@@ -14110,6 +14263,7 @@ class WebViewAutomationEngine(
             hasAuthTrigger: hasAuthTrigger,
             isMetaSignUpCard: isMetaSignUpCard,
             hasSignUpBtn: hasSignUpBtn,
+            isSignUpBtnBusy: isSignUpBtnBusy,
             hasContinueEmailBtn: hasContinueEmailBtn,
             topAuthTrigger: topAuthTrigger,
             isBusySpinner: isBusySpinner
@@ -14338,25 +14492,45 @@ class WebViewAutomationEngine(
               var cy = r.top + r.height / 2;
               if (onTop) {
                 var opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0 };
+                try { target.focus({ preventScroll: true }); } catch(e) {}
+                try {
+                  if (typeof Touch !== 'undefined' && typeof TouchEvent !== 'undefined') {
+                    var tObj = new Touch({ identifier: 1, target: target, clientX: cx, clientY: cy, pageX: cx + window.scrollX, pageY: cy + window.scrollY });
+                    target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, composed: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
+                    target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, composed: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
+                  }
+                } catch(e) {}
+                try { target.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 target.dispatchEvent(new MouseEvent('mousedown', opts));
+                try { target.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
                 target.dispatchEvent(new MouseEvent('mouseup', opts));
                 target.click();
               }
-              return JSON.stringify({ ok: onTop, cx: cx - ox, cy: cy - oy, iw: iw, ih: ih });
+              return JSON.stringify({
+                ok: onTop,
+                cx: cx - ox,
+                cy: cy - oy,
+                left: r.left - ox,
+                top: r.top - oy,
+                right: r.right - ox,
+                bottom: r.bottom - oy,
+                iw: iw,
+                ih: ih
+              });
             })();
             """.trimIndent()
         )
         var clickedSubmit = scopedSubmit?.optBoolean("ok") == true
         if (!clickedSubmit) {
             val submitTargets = listOf("Continue", "Send code", "Get code", "Email me a code", "Sign in with email", "button[type=\"submit\"]")
-            val fallbackRes = runCatching { clickElement(submitTargets, 650L) }.getOrNull()
+            val fallbackRes = runCatching { clickElement(submitTargets, 550L) }.getOrNull()
             clickedSubmit = fallbackRes != null
         }
         if (clickedSubmit) {
             state.emailSubmitted = true
             onLog("Submitted TempMail (${ctx.museEmail}) on Muse AI — waiting for OTP screen...", false)
         }
-        val settleDeadline = System.currentTimeMillis() + 1_100L
+        val settleDeadline = System.currentTimeMillis() + 550L
         var transitionedToOtp = false
         while (System.currentTimeMillis() < settleDeadline) {
             checkNotStopped()
@@ -14380,15 +14554,15 @@ class WebViewAutomationEngine(
                 transitionedToOtp = true
                 break
             }
-            waitTick(95L)
+            waitTick(65L, adaptive = false)
         }
         if (!transitionedToOtp && scopedSubmit?.optBoolean("ok") == true) {
             tapWebViewVerifiedTarget(scopedSubmit)
-            waitTick(140L)
+            waitTick(110L, adaptive = false)
             if (!clickedSubmit) {
                 pressEnterOnWebView()
+                waitTick(110L, adaptive = false)
             }
-            waitTick(200L)
         }
     }
 
@@ -14991,18 +15165,13 @@ class WebViewAutomationEngine(
                     throw MuseOtpRetryResetException("Muse AI OTP expired or red error text detected")
                 }
                 if (musePostProbe.optBoolean("isMetaSignUpCard") && musePostProbe.optBoolean("hasSignUpBtn")) {
-                    onLog("Muse 'Sign up with your Meta Account' detected — clicking 'Sign up' within 1s...", false)
-                    val sRes = clickMuseTopAuthControl("signup")
-                    waitTick(85L, adaptive = false)
-                    if (sRes?.optBoolean("ok") == true &&
-                        !isConfirmHumanScreen() &&
-                        !isCaptchaChallengeActive() &&
-                        !isWaitlistVisible()
-                    ) {
-                        tapWebViewVerifiedTarget(sRes)
+                    if (isPageLoading || musePostProbe.optBoolean("isSignUpBtnBusy")) {
+                        waitTick(75L, adaptive = false)
+                        continue
                     }
+                    clickMuseSignUpCardResilient(onLog, maxAttempts = 3)
                     settleDeadline = maxOf(settleDeadline, System.currentTimeMillis() + 60_000L)
-                    waitTick(70L, adaptive = false)
+                    waitTick(55L, adaptive = false)
                     continue
                 }
             }
@@ -15122,27 +15291,13 @@ class WebViewAutomationEngine(
                 if (museWaitProbe?.optBoolean("isMetaSignUpCard") == true &&
                     museWaitProbe.optBoolean("hasSignUpBtn")
                 ) {
-                    if (isPageLoading || museWaitProbe.optBoolean("isBusySpinner")) {
-                        waitTick(110L, adaptive = false)
+                    if (isPageLoading || museWaitProbe.optBoolean("isSignUpBtnBusy")) {
+                        waitTick(75L, adaptive = false)
                         continue
                     }
-                    onLog("Muse 'Sign up with your Meta Account' detected — clicking 'Sign up' within 1s...", false)
-                    clickMuseTopAuthControl("signup")
-                    waitTick(90L, adaptive = false)
-                    if (!isConfirmHumanScreen() &&
-                        !isCaptchaChallengeActive() &&
-                        !isExtensionRecaptchaChallengeVisible() &&
-                        !isWaitlistVisible() &&
-                        !isPageLoading
-                    ) {
-                        val freshS = measureElementCenterNoScroll(listOf("Sign up"))
-                            ?.takeIf { it.optBoolean("ok") && it.optBoolean("onTop", true) }
-                        if (freshS != null) {
-                            tapWebViewVerifiedTarget(freshS)
-                        }
-                    }
+                    clickMuseSignUpCardResilient(onLog, maxAttempts = 3)
                     deadline = maxOf(deadline, System.currentTimeMillis() + 60_000L)
-                    waitTick(70L, adaptive = false)
+                    waitTick(55L, adaptive = false)
                     continue
                 }
             }

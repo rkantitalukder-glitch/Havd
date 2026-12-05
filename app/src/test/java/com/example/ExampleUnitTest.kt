@@ -799,5 +799,32 @@ class ExampleUnitTest {
         assertEquals(10, freshPhone.length)
         assertTrue(freshPhone.all { it.isDigit() })
         assertTrue(freshEmail.endsWith("@hotmail.com"))
+
+        // 6. Muse "Sign up with your Meta Account" card detection & exact Sign up button guard
+        assertTrue(
+            WebViewAutomationEngine.isMuseMetaSignUpCardSnapshot(
+                url = "https://muse.ai/",
+                lowerBody = "meta gets it done for you sign up with your meta account tezifuju@priyo.ovh 1 profile will have access to muse sign up use another account",
+                visibleButtonTexts = listOf("Sign up", "Use another account")
+            )
+        )
+        assertTrue(WebViewAutomationEngine.isExactMuseSignUpButtonLabel("Sign up"))
+        assertTrue(WebViewAutomationEngine.isExactMuseSignUpButtonLabel("Continue"))
+        assertFalse(WebViewAutomationEngine.isExactMuseSignUpButtonLabel("Sign up with your Meta Account"))
+        assertFalse(WebViewAutomationEngine.isExactMuseSignUpButtonLabel("Use another account"))
+        assertFalse(
+            WebViewAutomationEngine.shouldSkipMuseActionForSpinner(
+                isPageLoading = false,
+                isActionButtonBusy = false,
+                isFullOverlayBusy = false
+            )
+        )
+        assertTrue(
+            WebViewAutomationEngine.shouldSkipMuseActionForSpinner(
+                isPageLoading = false,
+                isActionButtonBusy = true,
+                isFullOverlayBusy = false
+            )
+        )
     }
 }

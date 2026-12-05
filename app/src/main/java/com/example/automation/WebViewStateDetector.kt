@@ -68,7 +68,7 @@ sealed class RecoveryAction {
 }
 
 /**
- * Monitors WebView DOM & responsiveness every 2.4s to distinguish true interactive readiness
+ * Monitors WebView DOM & responsiveness every 1.25s to distinguish true interactive readiness
  * from loading spinners, network error screens, black/blank screens, and 35s hangs.
  */
 class WebViewStateDetector(
@@ -244,7 +244,7 @@ class WebViewStateDetector(
     }
 
     companion object {
-        const val DEFAULT_POLL_INTERVAL_MS = 2_200L
+        const val DEFAULT_POLL_INTERVAL_MS = 1_250L
         const val DEFAULT_WATCHDOG_TIMEOUT_MS = 120_000L
         const val CHECKPOINT_WATCHDOG_TIMEOUT_MS = 360_000L
         const val MUSE_WATCHDOG_TIMEOUT_MS = 480_000L

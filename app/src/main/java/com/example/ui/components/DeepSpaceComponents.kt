@@ -196,7 +196,7 @@ fun NexusTopHeader(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "NEXUS AUTOMATION",
+                text = "META AUTO PRO",
                 style = TextStyle(
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.ExtraBold,

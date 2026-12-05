@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/autotask_icon_fg_1795697663687"
+        android:drawable="@drawable/meta_auto_pro_logo"
         android:gravity="center" />
 </layer-list>

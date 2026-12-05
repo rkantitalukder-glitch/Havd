@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AutoTask"
+rootProject.name = "META AUTO PRO"
 
 include(":app")
