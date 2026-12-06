@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -349,8 +350,8 @@ private class TabWebContainer(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(AndroidColor.parseColor("#111320"))
-            setPadding(context.dpPx(6f), context.dpPx(3f), context.dpPx(5f), context.dpPx(3f))
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(31f))
+            setPadding(context.dpPx(6f), context.dpPx(2f), context.dpPx(5f), context.dpPx(2f))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(25f))
             setOnClickListener { onSelectPane?.invoke() }
         }
 
@@ -703,7 +704,7 @@ private class MultiPaneLayout(context: Context) : FrameLayout(context) {
         setMeasuredDimension(w, h)
         if (w <= 0 || h <= 0 || childCount == 0) return
 
-        val gapPx = (5f * resources.displayMetrics.density).roundToInt()
+        val gapPx = (3.5f * resources.displayMetrics.density).roundToInt()
         if (splitMode && childCount >= 4) {
             val colW = ((w - gapPx) / 2).coerceAtLeast(1)
             val rightW = (w - colW - gapPx).coerceAtLeast(1)
@@ -737,7 +738,7 @@ private class MultiPaneLayout(context: Context) : FrameLayout(context) {
             (getChildAt(i) as? TabWebContainer)?.hostWidthPx = w
         }
 
-        val gapPx = (5f * resources.displayMetrics.density).roundToInt()
+        val gapPx = (3.5f * resources.displayMetrics.density).roundToInt()
         if (splitMode && childCount >= 4) {
             val colW = ((w - gapPx) / 2).coerceAtLeast(1)
             val rightW = (w - colW - gapPx).coerceAtLeast(1)
@@ -899,7 +900,7 @@ fun RunnerScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var isSplitView by remember { mutableStateOf(true) }
     var hudExpanded by remember { mutableStateOf(true) }
-    var statsExpanded by remember { mutableStateOf(true) }
+    var statsExpanded by remember { mutableStateOf(false) }
     var wasAnyRunning by remember { mutableStateOf(false) }
     var logsExpanded by remember { mutableStateOf(false) }
     var showCountryPicker by remember { mutableStateOf(false) }
@@ -970,8 +971,36 @@ fun RunnerScreen(
     ) {
         val isCompactScreen = maxHeight < 540.dp
         val showGlobalStats = statsExpanded && !isCompactScreen
+        val showTelegramBar = telegramConfig.hasConfiguredChannel() && !anyTabRunning && !isCompactScreen
+        val isNarrowWidth = maxWidth < 520.dp
+        val hudApproxHeight = when {
+            hudExpanded && isNarrowWidth -> 252.dp
+            hudExpanded -> 208.dp
+            isNarrowWidth -> 108.dp
+            else -> 64.dp
+        }
+        val chromeApproxHeight = 46.dp +
+            (if (showGlobalStats) 122.dp else 0.dp) +
+            (if (showTelegramBar) 48.dp else 0.dp) +
+            56.dp +
+            hudApproxHeight +
+            (if (logsExpanded) 136.dp else 46.dp)
+        val remainingForQuad = (maxHeight - chromeApproxHeight).coerceAtLeast(0.dp)
+        val minQuadHeight = if (isSplitView) 536.dp else 460.dp
+        val needsVerticalScroll = remainingForQuad < minQuadHeight
+        val quadHeight = maxOf(remainingForQuad, minQuadHeight)
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (needsVerticalScroll) {
+                        Modifier.verticalScroll(rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
             // 1. Top Header ("NEXUS AUTOMATION" gradient branding + glowing badge)
             NexusTopHeader(
                 anyRunning = anyTabRunning,
@@ -1159,7 +1188,7 @@ fun RunnerScreen(
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 cornerRadius = 24.dp,
                 highlighted = activeTab.isRunning,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 @Composable
                 fun HudTitleAndStatus(modifier: Modifier = Modifier) {
@@ -1741,9 +1770,15 @@ fun RunnerScreen(
             // 5. Quad View (T1-T4) 2x2 Rounded Glass Panes (or Focus Mode)
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(
+                        if (needsVerticalScroll) {
+                            Modifier.height(quadHeight)
+                        } else {
+                            Modifier.weight(1f)
+                        }
+                    )
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
                     .clipToBounds()
             ) {
                 AndroidView(

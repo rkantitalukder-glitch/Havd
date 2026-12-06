@@ -293,6 +293,19 @@ object SmartDomEngine {
               if (!topEl) return true;
               if (node === topEl || (node.contains && node.contains(topEl)) || (topEl.contains && topEl.contains(node))) return true;
               if (node.tagName === 'INPUT' && node.id && topEl.tagName === 'LABEL' && topEl.getAttribute('for') === node.id) return true;
+              try {
+                var nodeParent = parentOrHost(node);
+                var topParent = parentOrHost(topEl);
+                var sameWrapper = (nodeParent && (topEl === nodeParent || topParent === nodeParent || (nodeParent.contains && nodeParent.contains(topEl)))) ||
+                  (nodeParent && parentOrHost(nodeParent) && parentOrHost(nodeParent) === topParent && !topEl.matches('button, a[href], input, select, textarea'));
+                if (sameWrapper) {
+                  var nLbl = getAccessibleName(node);
+                  var tLbl = getAccessibleName(topEl);
+                  if (!tLbl || tLbl === nLbl || (nLbl && tLbl.indexOf(nLbl) >= 0 && tLbl.length <= nLbl.length + 12)) {
+                    return true;
+                  }
+                }
+              } catch (e) {}
               return false;
             };
             var chosen = null;

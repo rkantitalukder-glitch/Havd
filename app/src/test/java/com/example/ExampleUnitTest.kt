@@ -943,5 +943,52 @@ class ExampleUnitTest {
         assertTrue(WebViewAutomationEngine.COUNTRY_PICKER_CONFIRM_TARGETS.contains("OK"))
         assertTrue(WebViewAutomationEngine.COUNTRY_PICKER_CONFIRM_TARGETS.contains("Save"))
         assertTrue(com.example.automation.SmartDomEngine.buildStepScrollViewportJs(1).contains("stepScrollViewport(1)"))
+
+        // 9. Lock screen Telegram admin handle, 2FA back-to-scanner recovery, and Contact Info wrong-subscreen detection
+        val adminUrl = com.example.security.EndpointAssembler.telegramAdminUrl()
+        assertTrue("Expected Telegram admin handle @O_J_A_N_T_H_A, got $adminUrl", adminUrl.endsWith("/O_J_A_N_T_H_A"))
+        assertTrue(adminUrl.startsWith("https://"))
+
+        assertTrue(WebViewAutomationEngine.isTwoFaScannerScreenText("Instructions for setup 2. Scan this barcode/QR code or copy the key"))
+        assertTrue(WebViewAutomationEngine.isTwoFaScannerScreenText("Scan this QR code Copy key"))
+        assertFalse(WebViewAutomationEngine.isTwoFaScannerScreenText("Get your code from your authentication app Enter code"))
+
+        assertTrue(
+            WebViewAutomationEngine.shouldNavigateBackTo2FaScanner(
+                isOtpScreen = true,
+                isConnectDevice = false,
+                twoFactorKey = "",
+                rejectCount = 0
+            )
+        )
+        assertTrue(
+            WebViewAutomationEngine.shouldNavigateBackTo2FaScanner(
+                isOtpScreen = false,
+                isConnectDevice = true,
+                twoFactorKey = "INVALID",
+                rejectCount = 0
+            )
+        )
+        assertTrue(
+            WebViewAutomationEngine.shouldNavigateBackTo2FaScanner(
+                isOtpScreen = true,
+                isConnectDevice = false,
+                twoFactorKey = "JBSWY3DPEHPK3PXP",
+                rejectCount = 2
+            )
+        )
+        assertFalse(
+            WebViewAutomationEngine.shouldNavigateBackTo2FaScanner(
+                isOtpScreen = true,
+                isConnectDevice = false,
+                twoFactorKey = "JBSWY3DPEHPK3PXP",
+                rejectCount = 0
+            )
+        )
+
+        assertTrue(WebViewAutomationEngine.isContactInfoWrongSubscreenText("Add an email address Enter your email"))
+        assertTrue(WebViewAutomationEngine.isContactInfoWrongSubscreenText("Delete phone number?"))
+        assertFalse(WebViewAutomationEngine.isContactInfoWrongSubscreenText("Add mobile number Enter a mobile number"))
+        assertFalse(WebViewAutomationEngine.isContactInfoWrongSubscreenText("Add new contact info"))
     }
 }
