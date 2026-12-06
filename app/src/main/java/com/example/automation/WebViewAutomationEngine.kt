@@ -1,6 +1,7 @@
 package com.example.automation
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -15,6 +16,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
@@ -1273,13 +1275,15 @@ class WebViewAutomationEngine(
             if (norm.contains("delete email") || norm.contains("delete email address") || norm.contains("remove email")) {
                 return false
             }
+            val mentionsPhone = norm.contains("mobile number") || norm.contains("phone number")
             return norm.contains("delete mobile number") ||
                 norm.contains("delete phone number") ||
                 norm.contains("delete number") ||
                 norm.contains("remove mobile number") ||
                 norm.contains("remove phone number") ||
                 norm.contains("who can see this number") ||
-                norm.contains("use this number for")
+                norm.contains("use this number for") ||
+                (mentionsPhone && (norm.contains("delete") || norm.contains("remove")) && !norm.contains("email"))
         }
 
         internal fun isMuseWrongDestinationUrl(url: String): Boolean {
@@ -1503,6 +1507,24 @@ class WebViewAutomationEngine(
             isActionButtonBusy: Boolean,
             isFullOverlayBusy: Boolean
         ): Boolean = isPageLoading || isActionButtonBusy || isFullOverlayBusy
+
+        internal fun shouldExitMusePostOtpSettle(
+            isWaitlistVisible: Boolean,
+            isMetaSignUpCardVisible: Boolean,
+            hasSignUpButton: Boolean
+        ): Boolean = isWaitlistVisible || (isMetaSignUpCardVisible && hasSignUpButton)
+
+        internal fun shouldEmergencyPersistToVault(
+            savedToVault: Boolean,
+            emailDeleted: Boolean,
+            twoFactorConfirmed: Boolean,
+            twoFactorKey: String,
+            phone2faNational: String,
+            phone2fa: String
+        ): Boolean {
+            val hasPhone = phone2faNational.isNotBlank() || phone2fa.isNotBlank()
+            return !savedToVault && (emailDeleted || twoFactorConfirmed) && twoFactorKey.isNotBlank() && hasPhone
+        }
 
         internal fun isStuckAuthRedirectingSnapshot(url: String, lowerBody: String): Boolean {
             val u = url.trim().lowercase()
@@ -3848,7 +3870,7 @@ class WebViewAutomationEngine(
         val startMs = System.currentTimeMillis()
         val deadline = startMs + waitForEnabledMs
         var lastError = "Clickable element not found"
-        var lastScrollAttemptMs = startMs
+        var lastScrollAttemptMs = startMs - 240L
         var scrollDirection = 1
         var scrollStepsDone = 0
 
@@ -3857,7 +3879,7 @@ class WebViewAutomationEngine(
             val res = evalJsJson(clickScript)
             if (res != null && res.optBoolean("ok")) {
                 if (res.optBoolean("scrolled")) {
-                    delay(18L)
+                    delay(12L)
                     val refreshed = measureElementCenterNoScroll(targets)
                     if (refreshed != null && refreshed.optBoolean("ok")) {
                         refreshed.put("preUrl", res.optString("preUrl", ""))
@@ -3881,9 +3903,9 @@ class WebViewAutomationEngine(
             if (rem <= 0L) break
 
             val shouldGentleScroll = (occ == "offscreen" || lastError.contains("not found", ignoreCase = true) || lastError.contains("clipped", ignoreCase = true)) &&
-                scrollStepsDone < 10 &&
-                rem > 140L &&
-                (nowMs - lastScrollAttemptMs >= if (occ == "offscreen") 110L else 220L)
+                scrollStepsDone < 12 &&
+                rem > 70L &&
+                (nowMs - lastScrollAttemptMs >= if (occ == "offscreen") 70L else 120L)
             if (shouldGentleScroll) {
                 lastScrollAttemptMs = nowMs
                 scrollStepsDone++
@@ -3891,12 +3913,12 @@ class WebViewAutomationEngine(
                 if (scrolledStep?.optBoolean("atEnd") == true || scrolledStep?.optBoolean("moved") != true) {
                     scrollDirection = if (scrollDirection > 0) -1 else 1
                 }
-                waitTick(rem.coerceAtMost(140L))
+                waitTick(rem.coerceAtMost(75L), adaptive = false)
                 continue
             }
 
             val activeTabs = activeRunningTabsCount.get().coerceAtLeast(1)
-            waitTick(rem.coerceAtMost(if (activeTabs >= 3) 35L else 20L))
+            waitTick(rem.coerceAtMost(if (activeTabs >= 3) 24L else 16L), adaptive = false)
         }
         throw IllegalStateException(lastError)
     }
@@ -5548,9 +5570,6 @@ class WebViewAutomationEngine(
         var coords = withContext(Dispatchers.Main) {
             if (!isUsableWebView(wv) || wv.width < 10 || wv.height < 10) return@withContext null
             runCatching {
-                wv.isFocusable = true
-                wv.isFocusableInTouchMode = true
-                if (!wv.hasFocus()) wv.requestFocus()
                 ViewportConfig.computeSafeTapPoint(
                     cxCss = cx,
                     cyCss = cy,
@@ -5573,7 +5592,6 @@ class WebViewAutomationEngine(
             coords = withContext(Dispatchers.Main) {
                 if (!isUsableWebView(wv) || wv.width < 10 || wv.height < 10) return@withContext null
                 runCatching {
-                    if (!wv.hasFocus()) wv.requestFocus()
                     ViewportConfig.computeSafeTapPoint(
                         cxCss = cx,
                         cyCss = cy,
@@ -5674,6 +5692,21 @@ class WebViewAutomationEngine(
             } catch (_: Throwable) {
             } finally {
                 up.recycle()
+            }
+        }
+    }
+
+    private suspend fun blurAndHideKeyboard() {
+        runCatching {
+            evalJs("(function(){ try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch(e) {} })();")
+        }
+        val wv = webView?.takeIf { isUsableWebView(it) } ?: return
+        withContext(Dispatchers.Main) {
+            if (!isUsableWebView(wv)) return@withContext
+            runCatching {
+                val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+                wv.clearFocus()
             }
         }
     }
@@ -7149,7 +7182,7 @@ class WebViewAutomationEngine(
                 }
               }
 
-              // 3) All inputs, code/pre, and leaf text nodes (using raw textContent & skipping buttons)
+              // 3) All inputs, code/pre, and leaf text nodes (suppress noisy fallback when Copy key button is visible so clipboard capture runs cleanly)
               if (bestCandidate) return bestCandidate;
               var fields = queryDeep('input, textarea, code, pre, strong, b, span, div, p').filter(function(n) {
                 return isVisible(n) && !isButtonLike(n);
@@ -7160,6 +7193,7 @@ class WebViewAutomationEngine(
                   keepBest(extractFromStr(el.value || '', true));
                   continue;
                 }
+                if (btns.length > 0 && el.tagName !== 'CODE' && el.tagName !== 'PRE') continue;
                 if (el.children && el.children.length > 10) continue;
                 var txt = (el.innerText || el.textContent || '').trim();
                 if (!txt || txt.length > 220) continue;
@@ -7167,12 +7201,14 @@ class WebViewAutomationEngine(
               }
               if (bestCandidate) return bestCandidate;
 
-              // 4) Full body text fallback
-              var bodyTxt = (document.body && document.body.innerText) || '';
-              keepBest(extractFromStr(bodyTxt, true));
-              if (bestCandidate) return bestCandidate;
+              // 4) Full body text fallback (skip while Copy key button exists unless strict grouped key)
+              if (btns.length === 0) {
+                var bodyTxt = (document.body && document.body.innerText) || '';
+                keepBest(extractFromStr(bodyTxt, true));
+                if (bestCandidate) return bestCandidate;
+              }
 
-              // 5) Only if NO >=16-char Base32 key was found in DOM AND caller explicitly allows one-shot clipboard probe:
+              // 5) Click Copy key with clipboard interception hook (also populates Android ClipboardManager)
               if (allowClip && btns.length > 0) {
                 var clipCaptured = null;
                 var origWrite = null;
@@ -7183,13 +7219,16 @@ class WebViewAutomationEngine(
                     try {
                       navigator.clipboard.writeText = function(txt) {
                         clipCaptured = String(txt || '');
-                        return Promise.resolve();
+                        try { return origWrite.call(navigator.clipboard, txt); } catch(e) { return Promise.resolve(); }
                       };
                     } catch(e) {
                       try {
                         Object.defineProperty(navigator.clipboard, 'writeText', {
                           configurable: true,
-                          value: function(txt) { clipCaptured = String(txt || ''); return Promise.resolve(); }
+                          value: function(txt) {
+                            clipCaptured = String(txt || '');
+                            try { return origWrite ? origWrite.call(navigator.clipboard, txt) : Promise.resolve(); } catch(e3) { return Promise.resolve(); }
+                          }
                         });
                       } catch(e2) {}
                     }
@@ -7204,7 +7243,7 @@ class WebViewAutomationEngine(
                           var act = document.activeElement;
                           if (!clipCaptured && act && typeof act.value === 'string' && act.value) clipCaptured = act.value;
                         } catch(e) {}
-                        return true;
+                        try { return origExec.apply(document, arguments); } catch(e4) { return true; }
                       }
                       return origExec.apply(document, arguments);
                     };
@@ -7221,10 +7260,35 @@ class WebViewAutomationEngine(
               return bestCandidate;
             })();
             """.trimIndent()
-        )?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+        )?.takeIf { it.isNotBlank() && it != "null" }
 
-        val sanitized = TotpGenerator.sanitizeSecret(rawCandidate)
-        return sanitized.takeIf { TotpGenerator.isValidBase32Secret(it) }
+        val domSanitized = rawCandidate?.let { TotpGenerator.sanitizeSecret(it) }
+            ?.takeIf { TotpGenerator.isValidBase32Secret(it) }
+        if (domSanitized != null) return domSanitized
+
+        if (allowClipboardClick) {
+            delay(80L)
+            val clipText = readSystemClipboardSecretCandidate()
+            if (clipText != null) return clipText
+        }
+        return null
+    }
+
+    private suspend fun readSystemClipboardSecretCandidate(): String? {
+        val wv = webView?.takeIf { isUsableWebView(it) } ?: return null
+        val clipRaw = withContext(Dispatchers.Main) {
+            runCatching {
+                val cm = wv.context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.coerceToText(wv.context)?.toString()
+                } else null
+            }.getOrNull()
+        } ?: return null
+        val otpSecret = Regex("[?&]secret=([A-Za-z2-7=]{16,128})", RegexOption.IGNORE_CASE)
+            .find(clipRaw)?.groupValues?.getOrNull(1)
+        val sanitized = TotpGenerator.sanitizeSecret(otpSecret ?: clipRaw)
+        return sanitized.takeIf { it.length >= 16 && TotpGenerator.isValidBase32Secret(it) }
     }
 
     private suspend fun isConnectDeviceScreen(): Boolean {
@@ -7630,12 +7694,12 @@ class WebViewAutomationEngine(
 
             if (countryRowPicked) {
                 // Click OK / Save / Done / Confirm button inside "Select your country" modal
-                for (confirmTry in 0..2) {
+                for (confirmTry in 0..3) {
                     checkNotStopped()
                     val saveRes = runCatching {
                         clickElement(COUNTRY_PICKER_CONFIRM_TARGETS, 1_100L)
                     }.getOrNull()
-                    waitTick(220L)
+                    waitTick(200L)
                     var stillOpen = waitForElement(listOf("Select your country", "Choose your country", "Select country code"), 110L) != null
                     if (stillOpen) {
                         val fallbackBtn = evalJsJson(
@@ -7696,18 +7760,18 @@ class WebViewAutomationEngine(
                             })();
                             """.trimIndent()
                         )
-                        val targetTap = fallbackBtn?.takeIf { it.optBoolean("ok") } ?: saveRes
-                        if (targetTap != null) {
-                            val cx = targetTap.optDouble("cx", -1.0)
-                            val cy = targetTap.optDouble("cy", -1.0)
-                            val iw = targetTap.optDouble("iw", 0.0)
-                            val ih = targetTap.optDouble("ih", 0.0)
-                            if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                                tapWebViewAtCssPoint(cx, cy, iw, ih)
-                                waitTick(260L)
-                            }
+                        val targetTap = fallbackBtn?.takeIf { it.optBoolean("ok") }
+                            ?: measureElementCenterNoScroll(COUNTRY_PICKER_CONFIRM_TARGETS)?.takeIf { it.optBoolean("ok") }
+                            ?: saveRes
+                        if (targetTap != null && tapWebViewVerifiedTarget(targetTap)) {
+                            waitTick(220L)
                         }
                         stillOpen = waitForElement(listOf("Select your country", "Choose your country", "Select country code"), 90L) != null
+                        if (stillOpen && confirmTry >= 1) {
+                            pressEnterOnWebView()
+                            waitTick(180L)
+                            stillOpen = waitForElement(listOf("Select your country", "Choose your country", "Select country code"), 90L) != null
+                        }
                     }
                     if (!stillOpen) {
                         // Verify parent label now reflects the selected country
@@ -7734,9 +7798,9 @@ class WebViewAutomationEngine(
                             return CountryPickerResult(hasPicker = true, matched = true)
                         }
                         break
-                    } else if (confirmTry < 2) {
+                    } else if (confirmTry < 3) {
                         evalJsJson(SmartDomEngine.buildStepScrollViewportJs(1))
-                        waitTick(140L)
+                        waitTick(120L)
                     }
                 }
             }
@@ -7904,11 +7968,17 @@ class WebViewAutomationEngine(
                     onLog("Automation stopped.", false)
                     return
                 } catch (e: WatchdogTimeoutResetException) {
+                    if (shouldEmergencyPersistToVault(ctx.savedToVault, ctx.emailDeleted, ctx.twoFactorConfirmed, ctx.twoFactorKey, ctx.phone2faNational, ctx.phone2fa)) {
+                        runCatching { persistCompletedAccountToVault(ctx, onAccountCompleted, onLog) }
+                    }
                     onLog("Tab $tabNumber recovered from freeze/timeout (${e.message}) — restarting clean cycle...", true)
                     wipeSessionAndCookies(loadStandbyAfterWipe = false, forceCookieWipe = false) { msg -> onLog(msg, false) }
                     cycleAlreadyWiped = true
                     waitTick(350L)
                 } catch (e: RendererRecoveredException) {
+                    if (shouldEmergencyPersistToVault(ctx.savedToVault, ctx.emailDeleted, ctx.twoFactorConfirmed, ctx.twoFactorKey, ctx.phone2faNational, ctx.phone2fa)) {
+                        runCatching { persistCompletedAccountToVault(ctx, onAccountCompleted, onLog) }
+                    }
                     onLog("WebView renderer recovered; restarting clean cycle...", false)
                     wipeSessionAndCookies(loadStandbyAfterWipe = false, forceCookieWipe = false) { msg -> onLog(msg, false) }
                     cycleAlreadyWiped = true
@@ -7931,6 +8001,9 @@ class WebViewAutomationEngine(
                     cycleAlreadyWiped = true
                     waitTick(260L)
                 } catch (e: OopsErrorResetException) {
+                    if (shouldEmergencyPersistToVault(ctx.savedToVault, ctx.emailDeleted, ctx.twoFactorConfirmed, ctx.twoFactorKey, ctx.phone2faNational, ctx.phone2fa)) {
+                        runCatching { persistCompletedAccountToVault(ctx, onAccountCompleted, onLog) }
+                    }
                     consecutiveOopsErrors++
                     runCatching { dismissOopsErrorDialogIfPresent() }
                     if (consecutiveOopsErrors >= 3) {
@@ -8016,11 +8089,7 @@ class WebViewAutomationEngine(
                     cycleAlreadyWiped = true
                     waitTick(cooldownMs)
                 } catch (e: Throwable) {
-                    if (!ctx.savedToVault &&
-                        (ctx.emailDeleted || ctx.twoFactorConfirmed) &&
-                        ctx.twoFactorKey.isNotBlank() &&
-                        ctx.phone2faNational.isNotBlank()
-                    ) {
+                    if (shouldEmergencyPersistToVault(ctx.savedToVault, ctx.emailDeleted, ctx.twoFactorConfirmed, ctx.twoFactorKey, ctx.phone2faNational, ctx.phone2fa)) {
                         runCatching {
                             persistCompletedAccountToVault(ctx, onAccountCompleted, onLog)
                         }
@@ -10285,7 +10354,36 @@ class WebViewAutomationEngine(
         return res?.optBoolean("matched") == true
     }
 
+    private suspend fun isCheckpointLogoutMenuOpen(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return !!r && r.width > 20 && r.height > 14 && r.height <= 96;
+              };
+              var nodes = Array.from(document.querySelectorAll('button, a, [role="menuitem"], [role="button"], [tabindex="0"], div, span'));
+              var menuOpen = nodes.some(function(el) {
+                if (!isVis(el)) return false;
+                var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return t === 'log out' || t === 'logout' || t === 'sign out' || t === 'signout' || t === 'download your information';
+              });
+              return JSON.stringify({ open: menuOpen });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("open") == true
+    }
+
     private suspend fun clickConfirmHumanContinueButton(allowUnchecked: Boolean = false): Boolean {
+        if (isCheckpointLogoutMenuOpen()) return false
         val extSolved = isExtensionRecaptchaSolved()
         val hit = evalJsJson(
             """
@@ -10322,6 +10420,12 @@ class WebViewAutomationEngine(
               var extSolvedCaptcha = ${if (extSolved) "true" else "false"};
               hasSolvedCaptchaToken = hasSolvedCaptchaToken || extSolvedCaptcha;
               var allowUnchecked = ${if (allowUnchecked) "true" else "false"};
+              var menuOpen = Array.from(document.querySelectorAll('button, a, [role="menuitem"], [role="button"], [tabindex="0"], div, span')).some(function(el) {
+                if (!isVis(el)) return false;
+                var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return t === 'log out' || t === 'logout' || t === 'sign out' || t === 'signout' || t === 'download your information';
+              });
+              if (menuOpen) return JSON.stringify({ ok: false, menuOpen: true });
               var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               var hasHumanText = body.includes("confirm that you're human") || body.includes("confirm you're human") ||
                 body.includes('confirm that you are human') || body.includes('confirm you are human') ||
@@ -10346,12 +10450,19 @@ class WebViewAutomationEngine(
               var target = cands[0];
               if (!target) return JSON.stringify({ ok: false });
 
-              try { target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(target); }
-              scrollIfOffscreen(target);
               var doc = target.ownerDocument || document;
               var win = doc.defaultView || window;
-              var r = target.getBoundingClientRect();
               var vv = win.visualViewport;
+              var ihPre = (vv && vv.height > 0) ? vv.height : (win.innerHeight || 800);
+              var rPre = target.getBoundingClientRect();
+              if (rPre.top < 8 || rPre.bottom > ihPre - 8) {
+                try { target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(target); }
+                scrollIfOffscreen(target);
+              } else {
+                resetHorizontalDrift(target);
+              }
+              void target.offsetHeight;
+              var r = target.getBoundingClientRect();
               var ox = vv ? (vv.offsetLeft || 0) : 0;
               var oy = vv ? (vv.offsetTop || 0) : 0;
               var iw = (vv && vv.width > 0) ? vv.width : (win.innerWidth || 1080);
@@ -10399,12 +10510,14 @@ class WebViewAutomationEngine(
             })();
             """.trimIndent()
         )
+        if (hit?.optBoolean("menuOpen") == true) return false
         if (hit?.optBoolean("ok") != true) {
+            if (isCheckpointLogoutMenuOpen()) return false
             val fallback = runCatching {
                 clickElement(listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]"), 650L)
             }.getOrNull() ?: return false
             waitTick(140L)
-            if (isConfirmHumanStillVisible()) {
+            if (!isCheckpointLogoutMenuOpen() && isConfirmHumanStillVisible()) {
                 tapWebViewVerifiedTarget(fallback)
                 waitTick(160L)
             }
@@ -10413,7 +10526,7 @@ class WebViewAutomationEngine(
         }
         captchaConfirmButtonSubmitted = true
         waitTick(180L)
-        if (isConfirmHumanStillVisible()) {
+        if (!isCheckpointLogoutMenuOpen() && isConfirmHumanStillVisible()) {
             val fresh = measureElementCenterNoScroll(listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]"))
                 ?.takeIf { it.optBoolean("ok") } ?: hit
             tapWebViewVerifiedTarget(fresh)
@@ -12949,6 +13062,7 @@ class WebViewAutomationEngine(
     ): Boolean {
         if (!isConfirmHumanStillVisible() && !isConfirmHumanScreen()) return false
         onLog("Confirm Human Continue did not advance — opening menu to Log out & re-login...", false)
+        blurAndHideKeyboard()
 
         val logoutTargets = listOf("Log out", "Sign out", "Logout", "Sign Out")
         var logoutClicked = false
@@ -12966,7 +13080,7 @@ class WebViewAutomationEngine(
                       cur = cur.parentElement;
                     }
                     var r = el.getBoundingClientRect();
-                    return !!r && r.width > 20 && r.height > 14;
+                    return !!r && r.width > 20 && r.height > 14 && r.height <= 96;
                   };
                   var nodes = Array.from(document.querySelectorAll('button, a, [role="menuitem"], [role="button"], [tabindex="0"], div, span'));
                   var hit = nodes.find(function(el) {
@@ -12995,9 +13109,11 @@ class WebViewAutomationEngine(
                 """.trimIndent()
             )
             if (directLogout?.optBoolean("found") == true) {
-                waitTick(140L)
-                if (isConfirmHumanStillVisible()) {
-                    tapWebViewVerifiedTarget(directLogout)
+                waitTick(240L)
+                if (isConfirmHumanStillVisible() && isCheckpointLogoutMenuOpen()) {
+                    val freshLogout = measureElementCenterNoScroll(logoutTargets)?.takeIf { it.optBoolean("ok") } ?: directLogout
+                    tapWebViewVerifiedTarget(freshLogout)
+                    waitTick(220L)
                 }
                 logoutClicked = true
                 break
@@ -13066,18 +13182,20 @@ class WebViewAutomationEngine(
                 """.trimIndent()
             )
             if (menuHit?.optBoolean("found") == true) {
-                waitTick(220L)
-                var appeared = waitForElement(logoutTargets, 480L)
+                waitTick(300L)
+                var appeared = waitForElement(logoutTargets, 950L)
                 if (appeared == null) {
                     tapWebViewVerifiedTarget(menuHit)
-                    waitTick(240L)
-                    appeared = waitForElement(logoutTargets, 520L)
+                    waitTick(300L)
+                    appeared = waitForElement(logoutTargets, 850L)
                 }
                 if (appeared != null) {
                     val logoutRes = runCatching { clickElement(listOf(appeared) + logoutTargets, 900L) }.getOrNull()
-                    waitTick(200L)
-                    if (isConfirmHumanStillVisible() && logoutRes != null) {
-                        tapWebViewVerifiedTarget(logoutRes)
+                    waitTick(240L)
+                    if (isConfirmHumanStillVisible() && isCheckpointLogoutMenuOpen() && logoutRes != null) {
+                        val freshLogout = measureElementCenterNoScroll(logoutTargets)?.takeIf { it.optBoolean("ok") } ?: logoutRes
+                        tapWebViewVerifiedTarget(freshLogout)
+                        waitTick(220L)
                     }
                     logoutClicked = true
                     break
@@ -13087,9 +13205,11 @@ class WebViewAutomationEngine(
         }
 
         if (!logoutClicked) return false
-        val leaveDeadline = System.currentTimeMillis() + 4_200L
+        var leaveDeadline = System.currentTimeMillis() + 10_500L
+        val hardMaxDeadline = System.currentTimeMillis() + 13_500L
         while (System.currentTimeMillis() < leaveDeadline) {
             checkNotStopped()
+            stateDetector.markHeartbeat("checkpoint_logout_wait")
             if (!isConfirmHumanStillVisible() || isMetaAccountChooserPage() || !getWebViewUrl().lowercase().contains("checkpoint")) {
                 setCaptchaNavigationLock(false)
                 lastCaptchaCheckboxClickUrl = ""
@@ -13097,6 +13217,9 @@ class WebViewAutomationEngine(
                 extensionManager?.clearTabRecaptchaState(tabNumber - 1)
                 onLog("Logged out from stuck Human Verification — logging back in...", false)
                 return true
+            }
+            if (isPageLoading) {
+                leaveDeadline = minOf(hardMaxDeadline, maxOf(leaveDeadline, System.currentTimeMillis() + 2_200L))
             }
             waitTick(140L)
         }
@@ -13108,12 +13231,14 @@ class WebViewAutomationEngine(
         onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit
     ): Boolean {
+        if (isCheckpointLogoutMenuOpen()) return false
         val continueTargets = listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]")
-        val waitEnableEnd = System.currentTimeMillis() + 8_500L
+        val waitEnableEnd = System.currentTimeMillis() + 4_800L
         var continueClickCount = 0
-        while (System.currentTimeMillis() < waitEnableEnd && continueClickCount < 3) {
+        while (System.currentTimeMillis() < waitEnableEnd && continueClickCount < 1) {
             checkNotStopped()
             stateDetector.markHeartbeat("confirm_human_enable_wait")
+            if (isCheckpointLogoutMenuOpen()) return false
             if (isVerificationSelfieScreen()) {
                 captchaConfirmButtonSubmitted = true
                 handleVerificationSelfieScreen(onStepChanged = onStepChanged, onLog = onLog)
@@ -13129,10 +13254,11 @@ class WebViewAutomationEngine(
                 return true
             }
             if (checkSpinnerBusy(continueTargets)?.optBoolean("busy") == true) {
-                if (waitWhileButtonOrDialogSpinning(continueTargets, 5_000L) {
-                        !isConfirmHumanStillVisible() || isVerificationSelfieScreen() || isCaptchaChallengeActive()
+                if (waitWhileButtonOrDialogSpinning(continueTargets, 4_200L) {
+                        isCheckpointLogoutMenuOpen() || !isConfirmHumanStillVisible() || isVerificationSelfieScreen() || isCaptchaChallengeActive()
                     }
                 ) {
+                    if (isCheckpointLogoutMenuOpen()) return false
                     if (isVerificationSelfieScreen()) {
                         captchaConfirmButtonSubmitted = true
                         handleVerificationSelfieScreen(onStepChanged = onStepChanged, onLog = onLog)
@@ -13147,14 +13273,16 @@ class WebViewAutomationEngine(
                         return true
                     }
                 }
+                if (isCheckpointLogoutMenuOpen() || isConfirmHumanStillVisible()) return false
                 continue
             }
             if (clickConfirmHumanContinueButton(allowUnchecked = true)) {
                 continueClickCount++
-                val postClickEnd = System.currentTimeMillis() + 2_600L
+                val postClickEnd = System.currentTimeMillis() + 4_200L
                 while (System.currentTimeMillis() < postClickEnd) {
                     checkNotStopped()
                     stateDetector.markHeartbeat("confirm_human_post_click")
+                    if (isCheckpointLogoutMenuOpen()) return false
                     if (isVerificationSelfieScreen()) {
                         handleVerificationSelfieScreen(onStepChanged = onStepChanged, onLog = onLog)
                         onStepChanged(callerStep)
@@ -13167,8 +13295,13 @@ class WebViewAutomationEngine(
                         extensionManager?.clearTabRecaptchaState(tabNumber - 1)
                         return true
                     }
+                    val spinningNow = isPageLoading || checkSpinnerBusy(continueTargets)?.optBoolean("busy") == true
+                    if (!spinningNow && System.currentTimeMillis() >= (postClickEnd - 2_600L)) {
+                        break
+                    }
                     waitTick(140L)
                 }
+                break
             }
             waitTick(140L)
         }
@@ -13208,32 +13341,18 @@ class WebViewAutomationEngine(
                     if (confirmHumanAndWaitAdvance(callerStep, onStepChanged, onLog)) {
                         return true
                     }
-                    val followDeadline = System.currentTimeMillis() + 2_200L
-                    while (System.currentTimeMillis() < followDeadline) {
-                        checkNotStopped()
-                        stateDetector.markHeartbeat("confirm_human_follow")
-                        if (isVerificationSelfieScreen()) {
-                            handleVerificationSelfieScreen(onStepChanged = onStepChanged, onLog = onLog)
-                            onStepChanged(callerStep)
-                            return true
-                        }
-                        if (isCaptchaChallengeActive() || (isExtensionRecaptchaChallengeVisible() && !isExtensionRecaptchaSolved())) break
-                        if (!isConfirmHumanStillVisible()) return true
-                        if (!hasSolvedCaptchaTokenInDom() && findAndClickEmptyCheckbox()) {
-                            setCaptchaNavigationLock(true, getWebViewUrl())
-                            onLog("Clicked Human Verification checkbox — waiting for Captcha Solver Extension...", false)
-                            waitTick(280L, adaptive = false)
-                            break
-                        }
-                        waitTick(95L, adaptive = false)
-                    }
-                    if (!isCaptchaChallengeActive() && !(isExtensionRecaptchaChallengeVisible() && !isExtensionRecaptchaSolved())) {
+                    if (!isCheckpointLogoutMenuOpen() &&
+                        !isCaptchaChallengeActive() &&
+                        !(isExtensionRecaptchaChallengeVisible() && !isExtensionRecaptchaSolved()) &&
+                        !hasSolvedCaptchaTokenInDom() &&
+                        findAndClickEmptyCheckbox()
+                    ) {
+                        setCaptchaNavigationLock(true, getWebViewUrl())
+                        onLog("Clicked Human Verification checkbox — waiting for Captcha Solver Extension...", false)
+                        waitTick(280L, adaptive = false)
+                    } else if (!isCaptchaChallengeActive() && !(isExtensionRecaptchaChallengeVisible() && !isExtensionRecaptchaSolved())) {
                         if (isConfirmHumanScreen() || isConfirmHumanStillVisible()) {
-                            if (!confirmHumanAndWaitAdvance(callerStep, onStepChanged, onLog) &&
-                                isConfirmHumanStillVisible()
-                            ) {
-                                tryMenuLogoutRecoveryOnHumanScreen(onLog)
-                            }
+                            tryMenuLogoutRecoveryOnHumanScreen(onLog)
                         }
                         return true
                     }
@@ -14046,17 +14165,25 @@ class WebViewAutomationEngine(
 
             val onWaitlistNow = isWaitlistVisible()
             val onMuseReadyScreen = onWaitlistNow || isMuseLoggedInOrWaitlistOnMuseHost()
-            if ((onWaitlistNow || state.emailSubmitted) && !hasOtpInput && !hasOtpPhrase && !hasConfirmBtn && !hasEmailInput && !hasOtpError && !hasExpiredOrRedError && !hasPasswordInput &&
+            if ((onWaitlistNow || state.emailSubmitted) &&
+                !isMetaSignUpCard && !hasSignUpBtn &&
+                !hasOtpInput && !hasOtpPhrase && !hasConfirmBtn && !hasEmailInput && !hasOtpError && !hasExpiredOrRedError && !hasPasswordInput &&
                 (onMuseReadyScreen || hasSignOut || (!hasAuthTrigger && state.lastOtpEntered.isNotBlank()))
             ) {
                 hasCompletedMuseOtpInCycle = true
                 if (!onWaitlistNow) {
                     waitForMusePostOtpVideoAndLoadToSettle(onStepChanged, onLog)
+                    if (isMuseMetaSignUpCardVisibleNow()) {
+                        continue
+                    }
                     if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
                         state.deadline = maxOf(state.deadline, System.currentTimeMillis() + 240_000L)
                         waitTick(90L)
                         continue
                     }
+                }
+                if (isMuseMetaSignUpCardVisibleNow()) {
+                    continue
                 }
                 val settledUrl = getWebViewUrl().lowercase()
                 if (isMetaAccountChooserPage() ||
@@ -14091,22 +14218,21 @@ class WebViewAutomationEngine(
                     navigateAndWait("https://muse.ai/access", 160L)
                     continue
                 }
+                if (isMuseMetaSignUpCardVisibleNow()) {
+                    continue
+                }
                 onLog("Muse AI OTP & Human Verification completed inside Muse AI (Meta AI redirect blocked).", false)
                 return
             }
 
             if (!hasEmailInput && !hasOtpInput && !hasOtpPhrase) {
-                if (scrollY > 90 && (isMetaSignUpCard || topAuthTrigger.isNotBlank() || !hasAuthTrigger)) {
-                    evalJs("window.scrollTo(0, 0);")
-                    waitTick(40L, adaptive = false)
-                }
                 if (isMetaSignUpCard && hasSignUpBtn) {
                     val signUpBtnBusy = museState.optBoolean("isSignUpBtnBusy")
                     if (shouldSkipMuseActionForSpinner(isPageLoading, signUpBtnBusy, false)) {
                         waitTick(75L, adaptive = false)
                         continue
                     }
-                    clickMuseSignUpCardResilient(onLog, maxAttempts = 3)
+                    clickMuseSignUpCardResilient(onLog, maxAttempts = 4)
                     val settleDeadline = System.currentTimeMillis() + 1_100L
                     while (System.currentTimeMillis() < settleDeadline) {
                         checkNotStopped()
@@ -14131,6 +14257,10 @@ class WebViewAutomationEngine(
                         waitTick(75L, adaptive = false)
                     }
                     continue
+                }
+                if (scrollY > 90 && (topAuthTrigger.isNotBlank() || !hasAuthTrigger)) {
+                    evalJs("window.scrollTo(0, 0);")
+                    waitTick(40L, adaptive = false)
                 }
                 if (isBusySpinner || isPageLoading) {
                     waitTick(90L, adaptive = false)
@@ -14405,15 +14535,18 @@ class WebViewAutomationEngine(
           }
           if (!pick) return JSON.stringify({ ok: false });
           var el = pick.el;
-          try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(el); }
-          var r = el.getBoundingClientRect();
-          if (r.top < 8 || r.bottom > ih - 8) {
-            scrollIfOffscreen(el);
-            r = el.getBoundingClientRect();
+          var rPre = el.getBoundingClientRect();
+          if (rPre.top < 8 || rPre.bottom > ih - 8) {
+            try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(el); }
+            var rCheck = el.getBoundingClientRect();
+            if (rCheck.top < 8 || rCheck.bottom > ih - 8) {
+              scrollIfOffscreen(el);
+            }
           } else {
             resetHorizontalDrift(el);
-            r = el.getBoundingClientRect();
           }
+          void el.offsetHeight;
+          var r = el.getBoundingClientRect();
           var doc = el.ownerDocument || document;
           var win = doc.defaultView || window;
           var fo = getFrameOffset(doc);
@@ -15227,9 +15360,15 @@ class WebViewAutomationEngine(
                 return true
             }
             waitForMusePostOtpVideoAndLoadToSettle(onStepChanged, onLog)
+            if (isMuseMetaSignUpCardVisibleNow()) {
+                return false
+            }
             if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
                 state.deadline = maxOf(state.deadline, System.currentTimeMillis() + 240_000L)
                 waitTick(140L)
+                return false
+            }
+            if (isMuseMetaSignUpCardVisibleNow()) {
                 return false
             }
             if (!isWaitlistVisible() && (isMetaAccountChooserPage() ||
@@ -15256,6 +15395,9 @@ class WebViewAutomationEngine(
                 navigateWaitlistToAccountsCenter2FaSequence(onLog)
                 return true
             }
+            if (isMuseMetaSignUpCardVisibleNow()) {
+                return false
+            }
             if (settledUrl.contains("auth.meta.com") || settledUrl.contains("checkpoint")) {
                 onLog("Muse OTP confirmed — completing auth.meta.com verification cleanly before waitlist...", false)
                 return true
@@ -15266,11 +15408,16 @@ class WebViewAutomationEngine(
         return false
     }
 
+    private suspend fun isMuseMetaSignUpCardVisibleNow(): Boolean {
+        val probe = probeMuseOtpState() ?: return false
+        return probe.optBoolean("isMetaSignUpCard") && probe.optBoolean("hasSignUpBtn")
+    }
+
     private suspend fun waitForMusePostOtpVideoAndLoadToSettle(
         onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit
     ) {
-        if (isWaitlistVisible()) return
+        if (isWaitlistVisible() || isMuseMetaSignUpCardVisibleNow()) return
         onLog("Muse OTP confirmed — staying inside Muse AI and checking Human Verification / Captcha / Photo Upload...", false)
         var startMs = System.currentTimeMillis()
         val maxWaitMs = 20_000L
@@ -15278,7 +15425,16 @@ class WebViewAutomationEngine(
         while (System.currentTimeMillis() - startMs < maxWaitMs) {
             checkNotStopped()
             stateDetector.markHeartbeat("muse_post_otp_settle")
-            if (isWaitlistVisible()) return
+            val waitlistNow = isWaitlistVisible()
+            val probeNow = probeMuseOtpState()
+            if (shouldExitMusePostOtpSettle(
+                    isWaitlistVisible = waitlistNow,
+                    isMetaSignUpCardVisible = probeNow?.optBoolean("isMetaSignUpCard") == true,
+                    hasSignUpButton = probeNow?.optBoolean("hasSignUpBtn") == true
+                )
+            ) {
+                return
+            }
             if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
                 quietSinceMs = 0L
                 startMs = System.currentTimeMillis()
@@ -15289,12 +15445,16 @@ class WebViewAutomationEngine(
                 """
                 (function() {
                   var rs = document.readyState || '';
+                  var b = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+                  var isSignUpCardText = b.includes('sign up with your meta account') || b.includes('1 profile will have access to muse');
                   var hasSp = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"], [class*="spinner" i], [class*="loader" i]'))
                     .some(function(el) {
                       var st = window.getComputedStyle(el);
                       if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
                       var r = el.getBoundingClientRect();
-                      return r && r.width >= 6 && r.height >= 6;
+                      if (!r || r.width < 6 || r.height < 6) return false;
+                      if (isSignUpCardText && r.width <= 44 && r.height <= 44) return false;
+                      return true;
                     });
                   var vidBusy = Array.from(document.querySelectorAll('video')).some(function(v) {
                     var r = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
@@ -16897,6 +17057,17 @@ class WebViewAutomationEngine(
                 )
                 fillInput(phoneSelectors, phone, matchDigitsOnly = true)
                 waitTick(120L)
+                val typedDigits = getInputValueBySelectors(phoneSelectors).orEmpty().filter { it.isDigit() }
+                val targetDigits = phone.filter { it.isDigit() }
+                if (typedDigits != targetDigits && targetDigits.isNotEmpty()) {
+                    val phoneTarget = measureElementCenter(phoneSelectors)?.takeIf { it.optBoolean("ok") }
+                    if (phoneTarget != null) {
+                        tapWebViewVerifiedTarget(phoneTarget)
+                        clearFocusedInputViaKeyEvents(count = 18)
+                        typeDigitsViaKeyEvents(targetDigits, initialDelayMs = 45L, perDigitDelayMs = 28L)
+                        waitTick(120L)
+                    }
+                }
 
                 // Ensure at least one account checkbox is selected if Meta displays account checkboxes on Add mobile number
                 val boxRes = evalJsJson(
@@ -17046,6 +17217,17 @@ class WebViewAutomationEngine(
                                 onLog("Contact phone validation error ('$redError') — generated fresh number ($freshPhone) & email ($freshEmail), retrying...", true)
                                 fillInput(phoneSelectors, freshPhone, matchDigitsOnly = true)
                                 waitTick(140L)
+                                val reTypedDigits = getInputValueBySelectors(phoneSelectors).orEmpty().filter { it.isDigit() }
+                                val freshTargetDigits = freshPhone.filter { it.isDigit() }
+                                if (reTypedDigits != freshTargetDigits && freshTargetDigits.isNotEmpty()) {
+                                    val phoneTarget = measureElementCenter(phoneSelectors)?.takeIf { it.optBoolean("ok") }
+                                    if (phoneTarget != null) {
+                                        tapWebViewVerifiedTarget(phoneTarget)
+                                        clearFocusedInputViaKeyEvents(count = 18)
+                                        typeDigitsViaKeyEvents(freshTargetDigits, initialDelayMs = 45L, perDigitDelayMs = 28L)
+                                        waitTick(120L)
+                                    }
+                                }
                                 break
                             }
                             if (st.optBoolean("stayVisible")) {
@@ -17127,7 +17309,8 @@ class WebViewAutomationEngine(
                     "Enter this key"
                 )
                 val enterCodeTargets = listOf("Enter code", "Next", "Continue", "button[type=\"submit\"]")
-                var clipboardFallbackTried = false
+                var lastClipProbeAtMs = 0L
+                var missingKeyBackRetries = 0
                 val deadline = System.currentTimeMillis() + 55_000L
                 while (System.currentTimeMillis() < deadline) {
                     checkNotStopped()
@@ -17140,24 +17323,45 @@ class WebViewAutomationEngine(
                     }
                     if (handleConnectDeviceIfPresent(onLog)) {
                         waitTick(320L)
-                        if (ctx.twoFactorKey.isNotBlank()) return
+                        if (TotpGenerator.isValidBase32Secret(ctx.twoFactorKey)) return
                         continue
                     }
-                    if (ctx.twoFactorKey.isNotBlank() && waitForElement(otpScreenTargets, 90L) != null) {
+                    if (TotpGenerator.isValidBase32Secret(ctx.twoFactorKey) && waitForElement(otpScreenTargets, 90L) != null) {
                         waitTick(240L)
                         return
                     }
 
-                    if (ctx.twoFactorKey.isBlank()) {
-                        val extracted = extract2FaSecretKeyFromDom(allowClipboardClick = !clipboardFallbackTried)
-                        clipboardFallbackTried = true
-                        if (extracted != null) {
+                    if (!TotpGenerator.isValidBase32Secret(ctx.twoFactorKey) &&
+                        waitForElement(otpScreenTargets, 70L) != null &&
+                        missingKeyBackRetries < 2
+                    ) {
+                        missingKeyBackRetries++
+                        onLog("Reached 2FA code entry without valid copied key — navigating Back to Copy key screen ($missingKeyBackRetries/2)...", true)
+                        val backed = runCatching {
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "button[aria-label*=\"Back\" i]", "Back"), 750L)
+                        }.isSuccess
+                        if (!backed && !isPageLoading && !captchaNavigationLockActive) {
+                            withContext(Dispatchers.Main) {
+                                if (isUsableWebView(webView) && webView?.canGoBack() == true) webView?.goBack()
+                            }
+                        }
+                        waitTick(450L)
+                        continue
+                    }
+
+                    if (!TotpGenerator.isValidBase32Secret(ctx.twoFactorKey)) {
+                        val qrVisibleNow = waitForElement(qrTargets, 55L) != null
+                        val nowMs = System.currentTimeMillis()
+                        val allowClipClick = qrVisibleNow && (nowMs - lastClipProbeAtMs >= 1_200L)
+                        val extracted = extract2FaSecretKeyFromDom(allowClipboardClick = allowClipClick)
+                        if (allowClipClick) lastClipProbeAtMs = nowMs
+                        if (extracted != null && TotpGenerator.isValidBase32Secret(extracted)) {
                             ctx.twoFactorKey = extracted
-                            onLog("Extracted 2FA Secret Key: $extracted", false)
+                            onLog("Extracted & verified 2FA Secret Key: $extracted", false)
                             waitTick(120L)
                         }
                     }
-                    if (ctx.twoFactorKey.isNotBlank()) {
+                    if (TotpGenerator.isValidBase32Secret(ctx.twoFactorKey)) {
                         if (isConnectDeviceScreen()) {
                             handleConnectDeviceIfPresent(onLog)
                             return
@@ -17334,16 +17538,35 @@ class WebViewAutomationEngine(
                     }
                     waitTick(140L)
                 }
-                if (ctx.twoFactorKey.isBlank()) {
-                    throw IllegalStateException("Could not extract Authentication app 2FA secret key")
+                if (!TotpGenerator.isValidBase32Secret(ctx.twoFactorKey)) {
+                    throw IllegalStateException("Could not extract valid Authentication app 2FA secret key")
                 }
             }
 
             AutomationStep.VERIFY_AUTH_APP_2FA -> {
                 if (ctx.twoFactorEnabled) return
                 var activeSecret = ctx.twoFactorKey
-                if (activeSecret.isBlank()) {
-                    throw IllegalStateException("Missing 2FA secret key before verification")
+                if (!TotpGenerator.isValidBase32Secret(activeSecret)) {
+                    for (backTry in 1..2) {
+                        val backed = runCatching {
+                            clickElement(listOf("[aria-label*=\"Back\" i]", "button[aria-label*=\"Back\" i]", "Back"), 750L)
+                        }.isSuccess
+                        if (!backed && !isPageLoading && !captchaNavigationLockActive) {
+                            withContext(Dispatchers.Main) {
+                                if (isUsableWebView(webView) && webView?.canGoBack() == true) webView?.goBack()
+                            }
+                        }
+                        waitTick(450L)
+                        val recovered = extract2FaSecretKeyFromDom(allowClipboardClick = true)
+                        if (recovered != null && TotpGenerator.isValidBase32Secret(recovered)) {
+                            activeSecret = recovered
+                            ctx.twoFactorKey = recovered
+                            break
+                        }
+                    }
+                }
+                if (!TotpGenerator.isValidBase32Secret(activeSecret)) {
+                    throw IllegalStateException("Missing or invalid 2FA secret key before verification")
                 }
                 val doneTargets = listOf(
                     "Your two-factor authentication has been set up",
@@ -17738,11 +17961,23 @@ class WebViewAutomationEngine(
                     if (matched != null) {
                         val res = runCatching { clickElement(listOf(matched), 850L) }.getOrNull()
                         waitTick(85L)
+                        val bodyCheckAfter = evalJsString(
+                            "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
+                        ).orEmpty()
+                        if (isAccidentalPhoneDeleteScreen(bodyCheckAfter)) {
+                            continue
+                        }
                         if (waitForElement(deleteTargets, 150L) != null) return
                         if (res != null && res.optBoolean("onTop", true)) {
                             tapWebViewVerifiedTarget(res)
                         }
                         waitTick(85L)
+                        val bodyCheckTap = evalJsString(
+                            "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
+                        ).orEmpty()
+                        if (isAccidentalPhoneDeleteScreen(bodyCheckTap)) {
+                            continue
+                        }
                         if (waitForElement(deleteTargets, 280L) != null) return
                     } else {
                         waitTick(45L)
@@ -17860,11 +18095,46 @@ class WebViewAutomationEngine(
                         return
                     }
                     val curUrl = getWebViewUrl()
+                    val bodyLowerGuard = evalJsString(
+                        "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
+                    ).orEmpty()
+                    if (isAccidentalPhoneDeleteScreen(bodyLowerGuard)) {
+                        onLog("Phone deletion dialog detected in Confirm Delete — backing out to strict email row...", true)
+                        runCatching { clickElement(listOf("[aria-label*='Back' i]", "Back", "Cancel", "[aria-label*='Close' i]"), 600L) }
+                        waitTick(140L)
+                        val bodyAfter = evalJsString(
+                            "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
+                        ).orEmpty()
+                        if (isAccidentalPhoneDeleteScreen(bodyAfter)) {
+                            forceNavigateToAccountsCenterUrl(ACCOUNTS_CENTER_CONTACT_POINTS_URL, onLog)
+                        }
+                        runEmailDeleteAndSaveStep(AutomationStep.CLICK_EMAIL_CONTACT, ctx, onLog) {}
+                        runEmailDeleteAndSaveStep(AutomationStep.CLICK_DELETE_EMAIL_OPTION, ctx, onLog) {}
+                        continue
+                    }
+                    if (jsClickCount > 0 && !isPageLoading &&
+                        (!curUrl.startsWith("http", ignoreCase = true) || bodyLowerGuard.isBlank())
+                    ) {
+                        waitTick(300L, adaptive = false)
+                        val reUrl = getWebViewUrl()
+                        val reBody = evalJsString(
+                            "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
+                        ).orEmpty()
+                        if (!reUrl.startsWith("http", ignoreCase = true) || reBody.isBlank()) {
+                            ctx.emailDeleted = true
+                            val snap = collectSessionCookiesString()
+                            if (snap.isNotBlank()) ctx.capturedCookiesSnapshot = snap
+                            onLog("Blank/black screen after Delete email — preserving session cookies & saving account to Vault...", false)
+                            return
+                        }
+                    }
                     if (curUrl.contains("contact_points", ignoreCase = true) &&
                         waitForElement(listOf("Add new contact", "Add a new contact"), 65L) != null &&
                         waitForElement(listOf(ctx.email, ctx.email.lowercase()), 65L) == null
                     ) {
                         ctx.emailDeleted = true
+                        val snap = collectSessionCookiesString()
+                        if (snap.isNotBlank()) ctx.capturedCookiesSnapshot = snap
                         onLog("Deleted email from Meta account.", false)
                         return
                     }
@@ -17873,6 +18143,8 @@ class WebViewAutomationEngine(
                         waitForElement(listOf("Enter your password", "Enter password instead", "Log in", "Authentication app"), 70L) != null
                     ) {
                         ctx.emailDeleted = true
+                        val snap = collectSessionCookiesString()
+                        if (snap.isNotBlank()) ctx.capturedCookiesSnapshot = snap
                         onLog("Email deleted; Meta prompted re-authentication.", false)
                         return
                     }
@@ -18168,6 +18440,12 @@ class WebViewAutomationEngine(
                             return
                         }
                         val url = getWebViewUrl()
+                        if (ctx.emailDeleted && !isPageLoading && !url.startsWith("http", ignoreCase = true)) {
+                            val snap = collectSessionCookiesString()
+                            if (snap.isNotBlank()) ctx.capturedCookiesSnapshot = snap
+                            ctx.email = ""
+                            return
+                        }
                         if (url.contains("accountscenter.meta.com/home", ignoreCase = true)) {
                             ctx.email = ""
                             return

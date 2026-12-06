@@ -12,8 +12,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
-import com.example.auth.AdminAccessPolicy
-import com.example.auth.AuthenticatedUser
 import com.example.automation.RecoveryAction
 import com.example.automation.TabThreadPool
 import com.example.automation.TempMailClient
@@ -24,10 +22,12 @@ import com.example.automation.WebViewStateDetector
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.extensions.ExtensionManager
-import com.example.license.LicenseDuration
-import com.example.license.LicenseManager
 import com.example.model.AutomationStep
 import com.example.model.Country2Fa
+import com.example.security.AccessGateState
+import com.example.security.IntegrityReport
+import com.example.security.SecurityIntegrityGuard
+import com.example.security.UpdateConfig
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -51,8 +51,9 @@ class ExampleRobolectricTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @After
-    fun tearDownAuthOverride() {
-        testAuthUserOverride.value = null
+    fun tearDownGateOverrides() {
+        testGateStateOverride.value = null
+        SecurityIntegrityGuard.testReportOverride = null
     }
 
     @Test
@@ -63,50 +64,52 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `app opens directly into runner without google sign-in or license gate`() {
-        testAuthUserOverride.value = null
+    fun `app renders fail-closed hwid gate when locked, force update screen when enabled, and 3 tabs when approved`() {
+        testGateStateOverride.value = AccessGateState.DeviceLocked(
+            hwid = "ABCD-1234-EF56-7890-ABCD",
+            isOfflineOrError = false,
+            reason = "Not registered"
+        )
         composeRule.waitForIdle()
 
-        assertEquals(0, composeRule.onAllNodesWithTag("auth_gate_card").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("sign_in_with_google_button").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("hwid_gate_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("hwid_code_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("copy_hwid_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("verify_hwid_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("contact_admin_telegram_button").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_runner").fetchSemanticsNodes().size)
+
+        testGateStateOverride.value = AccessGateState.ForceUpdate(
+            hwid = "ABCD-1234-EF56-7890-ABCD",
+            config = UpdateConfig(
+                updateEnabled = true,
+                version = "2.5.0",
+                title = "Update Required",
+                message = "Install the latest build",
+                telegramChannelUrl = "",
+                forceJoinTelegram = true,
+                updatedAt = ""
+            )
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("force_update_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("force_update_join_telegram_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("force_update_check_again_button").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_runner").fetchSemanticsNodes().size)
+
+        testGateStateOverride.value = AccessGateState.Approved(
+            hwid = "ABCD-1234-EF56-7890-ABCD",
+            verifiedAtMs = System.currentTimeMillis()
+        )
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("nav_tab_runner").assertIsDisplayed()
         composeRule.onNodeWithTag("nav_tab_extensions").assertIsDisplayed()
         composeRule.onNodeWithTag("nav_tab_vault").assertIsDisplayed()
         composeRule.onNodeWithTag("runner_tab_1").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("hwid_gate_screen").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_admin").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_license").fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun `temporary open access shows 3 tabs, hides license and admin ui, and enforces admin key-gen guard`() {
-        // 1. Regular user signed in -> License & Admin tabs and pills are hidden
-        testAuthUserOverride.value = AuthenticatedUser(
-            uid = "user-001",
-            email = "buyer@example.com",
-            emailVerified = true,
-            displayName = "Regular User"
-        )
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("nav_tab_runner").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_tab_extensions").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_tab_vault").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_license").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_admin").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("runner_license_pill").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("runner_license_notice").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("generate_license_button").fetchSemanticsNodes().size)
-
-        // 2. Verified Admin email -> License & Admin tabs stay hidden while license system is temporarily removed
-        testAuthUserOverride.value = AuthenticatedUser(
-            uid = "admin-001",
-            email = "sarkershraboni28@gmail.com",
-            emailVerified = true,
-            displayName = "Admin User"
-        )
-        composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_license").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithTag("nav_tab_admin").fetchSemanticsNodes().size)
 
         composeRule.onNodeWithTag("nav_tab_extensions").performClick()
         composeRule.waitForIdle()
@@ -120,49 +123,49 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewmodel preserves admin policy and allows running automation without license gate while disabled`() {
+    fun `viewmodel blocks unapproved device and allows running automation only when hwid approved`() {
+        SecurityIntegrityGuard.testReportOverride = { IntegrityReport(isCompromised = false) }
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val regularVm = MainViewModel(
-            deviceId = "DEV-USER-001",
-            telegramConfigRepository = TelegramConfigRepository(context),
-            localAccountStore = LocalAccountStore(context),
-            extensionManager = ExtensionManager.getInstance(context),
-            currentUser = AuthenticatedUser(
-                uid = "user-001",
-                email = "regular@gmail.com",
-                emailVerified = true,
-                displayName = "Regular"
-            )
-        )
-        assertFalse(regularVm.isAdmin.value)
-        assertEquals("", regularVm.generateLicenseKey(LicenseDuration.DAYS_7))
-        assertTrue(regularVm.currentLicenseStatus().isValid)
-
-        val adminUser = AuthenticatedUser(
-            uid = "admin-001",
-            email = "rkantitalukder@gmail.com",
-            emailVerified = true,
-            displayName = "Admin"
-        )
-        assertTrue(AdminAccessPolicy.isAuthorizedAdmin(adminUser))
         val vm = MainViewModel(
-            deviceId = "DEV-TEST-001",
+            deviceId = "1234-5678-9ABC-DEF0-1234",
             telegramConfigRepository = TelegramConfigRepository(context),
             localAccountStore = LocalAccountStore(context),
             extensionManager = ExtensionManager.getInstance(context),
-            currentUser = adminUser
+            appContext = context,
+            autoVerifyOnInit = false
         )
-        assertTrue(vm.isAdmin.value)
         assertEquals(4, vm.tabStates.value.size)
         assertFalse(vm.tabStates.value[0].isRunning)
 
-        // With license gate temporarily disabled, tabs start cleanly even without an active license key
-        vm.deactivateLicense()
-        assertTrue(vm.currentLicenseStatus().isValid)
+        // Unapproved -> cannot start automation
+        vm.setAccessGateStateForTesting(
+            AccessGateState.DeviceLocked(
+                hwid = "1234-5678-9ABC-DEF0-1234",
+                isOfflineOrError = false,
+                reason = "Locked"
+            )
+        )
+        vm.startTab(0, "MetaPass123", Country2Fa.BD)
+        assertFalse("Locked device must not start automation", vm.tabStates.value[0].isRunning)
+
+        // Approved -> starts cleanly
+        vm.setAccessGateStateForTesting(
+            AccessGateState.Approved(
+                hwid = "1234-5678-9ABC-DEF0-1234",
+                verifiedAtMs = System.currentTimeMillis()
+            )
+        )
         vm.startTab(0, "MetaPass123", Country2Fa.BD)
         assertTrue(vm.tabStates.value[0].isRunning)
 
-        vm.stopTab(0)
+        // Live revocation -> stops running tab immediately
+        vm.setAccessGateStateForTesting(
+            AccessGateState.DeviceLocked(
+                hwid = "1234-5678-9ABC-DEF0-1234",
+                isOfflineOrError = false,
+                reason = "Revoked"
+            )
+        )
         assertFalse(vm.tabStates.value[0].isRunning)
     }
 
@@ -568,11 +571,9 @@ class ExampleRobolectricTest {
 
     @Test
     fun `compact four-tab dock switches tabs and toggles split view without hiding webview controls`() {
-        testAuthUserOverride.value = AuthenticatedUser(
-            uid = "user-dock",
-            email = "dock@example.com",
-            emailVerified = true,
-            displayName = "Dock Tester"
+        testGateStateOverride.value = AccessGateState.Approved(
+            hwid = "DOCK-TEST-1234-5678-90AB",
+            verifiedAtMs = System.currentTimeMillis()
         )
         composeRule.waitForIdle()
 

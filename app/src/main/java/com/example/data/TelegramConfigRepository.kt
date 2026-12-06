@@ -59,7 +59,7 @@ class TelegramConfigRepository(
         val DEFAULT_TELEGRAM_CONFIG = TelegramChannelConfig(
             id = DOC_TELEGRAM,
             channelTitle = "AutoTask Official Channel",
-            channelUrl = "https://t.me/rsmarketin",
+            channelUrl = com.example.security.EndpointAssembler.telegramUpdateFallbackUrl(),
             description = "Join our Telegram channel for latest APK updates & support.",
             requireJoinBeforeRun = false
         )

@@ -18,10 +18,20 @@ object SmartDomEngine {
      */
     const val ENSURE_RUNTIME_JS: String = """
         (function() {
-          if (window.__AT_SMART__ && window.__AT_SMART__.v === 3) return window.__AT_SMART__;
+          if (window.__AT_SMART__ && window.__AT_SMART__.v === 4) return window.__AT_SMART__;
           var elemMap = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
           var idToRef = Object.create(null);
           var seq = 1;
+
+          var parentOrHost = function(n) {
+            if (!n) return null;
+            if (n.parentElement) return n.parentElement;
+            try {
+              var rn = n.getRootNode ? n.getRootNode() : null;
+              if (rn && rn.host) return rn.host;
+            } catch (e) {}
+            return null;
+          };
 
           var getRoots = function() {
             var roots = [document];
@@ -158,9 +168,11 @@ object SmartDomEngine {
             var clipTop = r.top;
             var clipRight = r.right;
             var clipBottom = r.bottom;
-            for (var d = 0; d < 8 && cur && cur.nodeType === 1 && cur.tagName !== 'HTML'; d++) {
+            for (var d = 0; d < 10 && cur && cur.nodeType === 1 && cur.tagName !== 'HTML'; d++) {
               try {
-                var st = win.getComputedStyle(cur);
+                var cDoc = cur.ownerDocument || doc;
+                var cWin = cDoc.defaultView || win;
+                var st = cWin.getComputedStyle(cur);
                 if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || parseFloat(st.opacity || '1') <= 0.04) {
                   return null;
                 }
@@ -174,7 +186,7 @@ object SmartDomEngine {
                   }
                 }
               } catch (e) {}
-              cur = cur.parentElement;
+              cur = parentOrHost(cur);
             }
             if (clipRight - clipLeft < 3 || clipBottom - clipTop < 3) return null;
 
@@ -213,10 +225,11 @@ object SmartDomEngine {
               var doc = node.ownerDocument || document;
               var win = doc.defaultView || window;
               var cur = node;
-              for (var d = 0; d < 4 && cur && cur.nodeType === 1 && cur.tagName !== 'HTML'; d++) {
-                var st = win.getComputedStyle(cur);
+              for (var d = 0; d < 6 && cur && cur.nodeType === 1 && cur.tagName !== 'HTML'; d++) {
+                var cWin = (cur.ownerDocument || doc).defaultView || win;
+                var st = cWin.getComputedStyle(cur);
                 if (st && (st.pointerEvents === 'none' || parseFloat(st.opacity || '1') <= 0.04)) return false;
-                cur = cur.parentElement;
+                cur = parentOrHost(cur);
               }
             } catch (e) {}
             return true;
@@ -331,13 +344,14 @@ object SmartDomEngine {
               }
               if (document.documentElement && document.documentElement.scrollLeft) document.documentElement.scrollLeft = 0;
               if (document.body && document.body.scrollLeft) document.body.scrollLeft = 0;
-              var cur = node ? node.parentElement : null;
+              var cur = parentOrHost(node);
               while (cur && cur.nodeType === 1) {
                 if (cur.scrollLeft && cur.scrollLeft !== 0) {
-                  var cs = window.getComputedStyle(cur);
+                  var cWin = (cur.ownerDocument || document).defaultView || window;
+                  var cs = cWin.getComputedStyle(cur);
                   if (cs && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') cur.scrollLeft = 0;
                 }
-                cur = cur.parentElement;
+                cur = parentOrHost(cur);
               }
             } catch (e) {}
           };
@@ -347,10 +361,10 @@ object SmartDomEngine {
             if (!rect) return false;
             var vv = window.visualViewport;
             var ih = (vv && vv.height > 0) ? vv.height : (window.innerHeight || 800);
-            var safeTop = ih * 0.16;
-            var safeBottom = ih * 0.84;
+            var safeTop = ih * 0.14;
+            var safeBottom = ih * 0.86;
             var cy = (rect.top + rect.bottom) * 0.5;
-            if (rect.top >= 12 && rect.bottom <= ih - 12 && cy >= safeTop && cy <= safeBottom) {
+            if (rect.top >= 8 && rect.bottom <= ih - 8 && cy >= safeTop && cy <= safeBottom) {
               resetHorizontalDrift(node);
               return false;
             }
@@ -361,14 +375,15 @@ object SmartDomEngine {
               var curRect = getClippedRect(node);
               if (!curRect) break;
               var curCy = (curRect.top + curRect.bottom) * 0.5;
-              if (curRect.top >= 12 && curRect.bottom <= ih - 12 && curCy >= safeTop && curCy <= safeBottom) break;
+              if (curRect.top >= 8 && curRect.bottom <= ih - 8 && curCy >= safeTop && curCy <= safeBottom) break;
               var deltaY = curCy - (ih * 0.46);
               if (Math.abs(deltaY) < 4) break;
-              var cur = node.parentElement;
+              var cur = parentOrHost(node);
               var scrolledThisPass = false;
-              while (cur && cur !== doc.body && cur !== doc.documentElement) {
+              while (cur && cur.nodeType === 1 && cur !== doc.body && cur !== doc.documentElement) {
                 try {
-                  var st = win.getComputedStyle(cur);
+                  var cWin = (cur.ownerDocument || doc).defaultView || win;
+                  var st = cWin.getComputedStyle(cur);
                   if (st && (st.overflowY === 'auto' || st.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight + 4) {
                     var beforeTop = cur.scrollTop;
                     cur.scrollTop += deltaY;
@@ -378,12 +393,12 @@ object SmartDomEngine {
                     }
                   }
                 } catch (e) {}
-                cur = cur.parentElement;
+                cur = parentOrHost(cur);
               }
               var curWin = doc.defaultView || window;
               for (var wf = 0; wf < 3 && curWin; wf++) {
                 var rAfter = getClippedRect(node);
-                if (rAfter && rAfter.top >= 12 && rAfter.bottom <= ih - 12) break;
+                if (rAfter && rAfter.top >= 8 && rAfter.bottom <= ih - 8) break;
                 var dWin = rAfter ? ((rAfter.top + rAfter.bottom) * 0.5 - ih * 0.46) : deltaY;
                 var beforeWinY = curWin.scrollY || curWin.pageYOffset || 0;
                 try { curWin.scrollBy(0, dWin); } catch (e) {}
@@ -397,6 +412,9 @@ object SmartDomEngine {
               }
               if (!scrolledThisPass) break;
             }
+            if (movedAny) {
+              try { void node.offsetHeight; } catch (e) {}
+            }
             resetHorizontalDrift(node);
             return movedAny;
           };
@@ -405,7 +423,7 @@ object SmartDomEngine {
             var dir = (typeof direction === 'number' && direction < 0) ? -1 : 1;
             var vv = window.visualViewport;
             var ih = (vv && vv.height > 0) ? vv.height : (window.innerHeight || 800);
-            var stepPx = Math.max(96, Math.min(220, Math.floor(ih * 0.42))) * dir;
+            var stepPx = Math.max(110, Math.min(260, Math.floor(ih * 0.46))) * dir;
             var roots = getRoots();
             var scrollers = [];
             var seen = typeof Set !== 'undefined' ? new Set() : null;
@@ -418,7 +436,7 @@ object SmartDomEngine {
                 var win = doc.defaultView || window;
                 var st = win.getComputedStyle(el);
                 if (!st || (st.overflowY !== 'auto' && st.overflowY !== 'scroll')) continue;
-                if (el.scrollHeight <= el.clientHeight + 18 || el.clientHeight < 60) continue;
+                if (el.scrollHeight <= el.clientHeight + 16 || el.clientHeight < 60) continue;
                 if (seen) seen.add(el);
                 var r = el.getBoundingClientRect();
                 var inDialog = !!(el.closest && el.closest('[role="dialog"], [aria-modal="true"]'));
@@ -435,26 +453,25 @@ object SmartDomEngine {
               var canUp = sc.scrollTop > 4;
               if ((dir > 0 && canDown) || (dir < 0 && canUp)) {
                 var prevTop = sc.scrollTop;
-                try {
-                  if (typeof sc.scrollBy === 'function') {
-                    sc.scrollBy({ top: stepPx, left: 0, behavior: 'smooth' });
-                  }
-                } catch (e) {}
-                if (Math.abs(sc.scrollTop - prevTop) < 2) {
-                  sc.scrollTop = prevTop + stepPx;
+                sc.scrollTop = prevTop + stepPx;
+                if (Math.abs(sc.scrollTop - prevTop) >= 2) {
+                  try { void sc.offsetHeight; } catch (e) {}
+                  resetHorizontalDrift(null);
+                  return { moved: true, atEnd: false, source: 'container' };
                 }
-                return { moved: true, atEnd: false, source: 'container' };
               }
             }
             var docEl = document.scrollingElement || document.documentElement || document.body;
             var curY = window.scrollY || window.pageYOffset || (docEl ? docEl.scrollTop : 0) || 0;
             var maxScroll = docEl ? Math.max(0, (docEl.scrollHeight || 0) - ih) : 0;
             if ((dir > 0 && curY < maxScroll - 4) || (dir < 0 && curY > 4)) {
-              try { window.scrollBy({ top: stepPx, left: 0, behavior: 'smooth' }); } catch (e) { try { window.scrollBy(0, stepPx); } catch (e2) {} }
+              try { window.scrollBy(0, stepPx); } catch (e) {}
               var nextY = window.scrollY || window.pageYOffset || (docEl ? docEl.scrollTop : 0) || 0;
               if (Math.abs(nextY - curY) < 2 && docEl) {
                 docEl.scrollTop = curY + stepPx;
               }
+              try { if (docEl) void docEl.offsetHeight; } catch (e) {}
+              resetHorizontalDrift(null);
               return { moved: true, atEnd: false, source: 'window' };
             }
             return {
@@ -658,7 +675,7 @@ object SmartDomEngine {
           };
 
           window.__AT_SMART__ = {
-            v: 3,
+            v: 4,
             normText: normText,
             getRoots: getRoots,
             queryDeep: queryDeep,
@@ -730,12 +747,15 @@ object SmartDomEngine {
                 clickable.setAttribute('target', '_self');
               }
               var scrolled = smart.scrollIntoSafeZone(clickable);
+              if (scrolled) {
+                try { void clickable.offsetHeight; } catch (e) {}
+              }
               var readyState = smart.isClickReady(clickable);
               if (!readyState.visible || !readyState.enabled) {
                 return JSON.stringify({ ok: false, error: 'Element not visible or disabled before click: ' + targetList.join(' | ') });
               }
               try { clickable.focus({ preventScroll: true }); } catch (e) { try { clickable.focus(); } catch (e2) {} }
-              var hit = readyState.hit || smart.findBestHitPoint(clickable);
+              var hit = smart.findBestHitPoint(clickable) || readyState.hit;
               if (!hit) {
                 return JSON.stringify({ ok: false, error: 'Element clipped/hidden after scroll: ' + targetList.join(' | ') });
               }

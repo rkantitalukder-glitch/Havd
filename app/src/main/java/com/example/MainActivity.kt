@@ -10,7 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -28,12 +27,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -42,28 +40,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.auth.AuthenticatedUser
-import com.example.auth.GoogleAuthManager
-import com.example.auth.authStateFlow
-import com.example.auth.toAuthenticatedUser
 import com.example.automation.WebViewLifecycleManager
+import com.example.security.AccessGateState
 import com.example.ui.components.DockNavItem
 import com.example.ui.components.FloatingDockNavigationBar
-import com.example.ui.screens.AdminScreen
-import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DeviceLicenseGateScreen
 import com.example.ui.screens.ExtensionsScreen
-import com.example.ui.screens.LicenseScreen
+import com.example.ui.screens.ForceUpdateGateScreen
 import com.example.ui.screens.RunnerScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.AppIcons
 import com.example.ui.theme.AutoTaskTheme
-import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
-import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.MutedNebula
 import com.example.ui.theme.SoftWhite
@@ -71,22 +65,10 @@ import com.example.ui.theme.SpaceDeepNavy
 import com.example.ui.theme.SpacePureBlack
 import com.example.ui.theme.SunsetOrange
 import com.example.viewmodel.MainViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
-
-private const val GOOGLE_AUTH_GATE_ENABLED = false
-
-private val LOCAL_OPEN_USER = AuthenticatedUser(
-    uid = "local-open-user",
-    email = "local@autotask.app",
-    emailVerified = false,
-    displayName = "AutoTask"
-)
 
 @VisibleForTesting
-internal val testAuthUserOverride = MutableStateFlow<AuthenticatedUser?>(null)
+internal val testGateStateOverride = MutableStateFlow<AccessGateState?>(null)
 
 private enum class AppTab(
     val labelRes: Int,
@@ -95,9 +77,7 @@ private enum class AppTab(
 ) {
     RUNNER(R.string.tab_runner, AppIcons.PlayCircle, "nav_tab_runner"),
     EXTENSIONS(R.string.tab_extensions, AppIcons.Extension, "nav_tab_extensions"),
-    VAULT(R.string.tab_vault, AppIcons.Inventory2, "nav_tab_vault"),
-    LICENSE(R.string.tab_license, AppIcons.VpnKey, "nav_tab_license"),
-    ADMIN(R.string.tab_admin, AppIcons.Shield, "nav_tab_admin")
+    VAULT(R.string.tab_vault, AppIcons.Inventory2, "nav_tab_vault")
 }
 
 class MainActivity : ComponentActivity() {
@@ -110,90 +90,70 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             AutoTaskTheme(darkTheme = true) {
-                AutoTaskAppNavigation()
+                AutoTaskAppRoot()
             }
         }
     }
 }
 
 @Composable
-private fun AutoTaskAppNavigation() {
-    val testUser by testAuthUserOverride.collectAsStateWithLifecycle()
-    if (!GOOGLE_AUTH_GATE_ENABLED) {
-        val directUser = testUser ?: LOCAL_OPEN_USER
-        key(directUser.uid) {
-            AutoTaskShell(
-                currentUser = directUser,
-                onSignOut = {
-                    if (testAuthUserOverride.value != null) {
-                        testAuthUserOverride.value = null
-                    }
-                }
-            )
-        }
-        return
-    }
-
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    val authInstance = remember { runCatching { Firebase.auth }.getOrNull() }
-    val firebaseUser by remember(authInstance) {
-        authInstance?.authStateFlow() ?: flowOf(null)
-    }.collectAsStateWithLifecycle(
-        initialValue = authInstance?.currentUser?.toAuthenticatedUser()
-    )
-    var manualAuthUser by remember { mutableStateOf<AuthenticatedUser?>(null) }
-    LaunchedEffect(firebaseUser) {
-        if (firebaseUser == null && authInstance?.currentUser == null) {
-            manualAuthUser = null
-        } else if (firebaseUser != null) {
-            manualAuthUser = firebaseUser
-        }
-    }
-    val activeUser = testUser ?: firebaseUser ?: manualAuthUser
-
-    if (activeUser == null || !activeUser.isSignedIn) {
-        AuthScreen(
-            onAuthSuccess = {
-                manualAuthUser = authInstance?.currentUser?.toAuthenticatedUser()
-            }
-        )
-    } else {
-        key(activeUser.uid) {
-            AutoTaskShell(
-                currentUser = activeUser,
-                onSignOut = {
-                    manualAuthUser = null
-                    if (testAuthUserOverride.value != null) {
-                        testAuthUserOverride.value = null
-                    } else {
-                        GoogleAuthManager.signOut(
-                            credentialManager = credentialManager,
-                            scope = scope
-                        )
-                    }
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun AutoTaskShell(
-    currentUser: AuthenticatedUser,
-    onSignOut: () -> Unit
-) {
+private fun AutoTaskAppRoot() {
     val context = LocalContext.current
     val viewModel: MainViewModel = viewModel(
-        key = currentUser.uid,
-        factory = remember(currentUser.uid, currentUser.email, currentUser.emailVerified) {
-            MainViewModel.provideFactory(context, currentUser)
+        factory = remember(context.applicationContext) {
+            MainViewModel.provideFactory(context)
         }
     )
 
-    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val testGateOverride by testGateStateOverride.collectAsStateWithLifecycle()
+    LaunchedEffect(testGateOverride) {
+        val overrideState = testGateOverride
+        if (overrideState != null) {
+            viewModel.setAccessGateStateForTesting(overrideState)
+        }
+    }
+
+    val gateState by viewModel.accessGateState.collectAsStateWithLifecycle()
+    val isRevalidating by viewModel.isRevalidatingGate.collectAsStateWithLifecycle()
+
+    // Re-check Update.json, Userkey.txt, and Runtime Integrity on every foreground resume
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && testGateStateOverride.value == null) {
+                viewModel.verifyDeviceAccess(showCheckingUi = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    when (val currentGate = testGateOverride ?: gateState) {
+        is AccessGateState.ForceUpdate -> {
+            ForceUpdateGateScreen(
+                updateConfig = currentGate.config,
+                isChecking = isRevalidating,
+                onCheckAgain = { viewModel.verifyDeviceAccess(showCheckingUi = false) }
+            )
+        }
+        is AccessGateState.Checking,
+        is AccessGateState.DeviceLocked,
+        is AccessGateState.Tampered -> {
+            DeviceLicenseGateScreen(
+                gateState = currentGate,
+                onRetryVerify = { viewModel.verifyDeviceAccess(showCheckingUi = true) }
+            )
+        }
+        is AccessGateState.Approved -> {
+            AutoTaskShell(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun AutoTaskShell(viewModel: MainViewModel) {
     val telegramConfig by viewModel.telegramConfig.collectAsStateWithLifecycle()
     val hasJoinedTelegram by viewModel.hasJoinedTelegramChannel.collectAsStateWithLifecycle()
     val activeTabIndex by viewModel.activeTabIndex.collectAsStateWithLifecycle()
@@ -205,25 +165,13 @@ private fun AutoTaskShell(
     val extensions by viewModel.extensions.collectAsStateWithLifecycle()
     val extensionNotice by viewModel.extensionNotice.collectAsStateWithLifecycle()
     val isImportingExtension by viewModel.isImportingExtension.collectAsStateWithLifecycle()
-    val licenseStatus by viewModel.licenseStatus.collectAsStateWithLifecycle()
-    val generatedLicenseKey by viewModel.generatedLicenseKey.collectAsStateWithLifecycle()
-    val licenseNotice by viewModel.licenseNotice.collectAsStateWithLifecycle()
-    val issuedLicensesState by viewModel.issuedLicensesState.collectAsStateWithLifecycle()
     val mailProxyEnabled by viewModel.mailProxyEnabled.collectAsStateWithLifecycle()
     val activeProxyLabel by viewModel.activeProxyLabel.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(AppTab.RUNNER) }
     val runningTabCount = remember(tabStates) { tabStates.count { it.isRunning } }
     val activeExtensionCount = remember(extensions) { extensions.count { it.enabled } }
-    val visibleTabs = remember {
-        listOf(AppTab.RUNNER, AppTab.EXTENSIONS, AppTab.VAULT)
-    }
-
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == AppTab.LICENSE || selectedTab == AppTab.ADMIN) {
-            selectedTab = AppTab.RUNNER
-        }
-    }
+    val visibleTabs = remember { AppTab.entries }
 
     // Never auto-exit app on Back press when automation, page loading, or Captcha solving is active
     BackHandler(enabled = selectedTab != AppTab.RUNNER || runningTabCount > 0) {
@@ -250,15 +198,11 @@ private fun AutoTaskShell(
                             AppTab.RUNNER -> if (runningTabCount > 0) "$runningTabCount" else null
                             AppTab.EXTENSIONS -> if (activeExtensionCount > 0) "$activeExtensionCount" else null
                             AppTab.VAULT -> if (savedAccounts.isNotEmpty()) "${savedAccounts.size}" else null
-                            AppTab.LICENSE -> if (licenseStatus.isValid) "OK" else "!"
-                            AppTab.ADMIN -> null
                         }
                         val badgeColor = when (tab) {
                             AppTab.RUNNER -> EmeraldPrimary
                             AppTab.EXTENSIONS -> ElectricViolet
                             AppTab.VAULT -> SunsetOrange
-                            AppTab.LICENSE -> if (licenseStatus.isValid) EmeraldBright else CrimsonError
-                            AppTab.ADMIN -> ElectricViolet
                         }
                         DockNavItem(
                             id = tab.name,
@@ -340,13 +284,9 @@ private fun AutoTaskShell(
                         onStopAll = viewModel::stopAllTabs,
                         onWipeTab = viewModel::wipeTabSession,
                         onClearTabLogs = viewModel::clearTabLogs,
-                        licenseStatus = licenseStatus,
-                        licenseNotice = licenseNotice,
                         mailProxyEnabled = mailProxyEnabled,
                         activeProxyLabel = activeProxyLabel,
-                        onToggleMailProxy = viewModel::setMailProxyEnabled,
-                        onOpenLicense = { selectedTab = AppTab.LICENSE },
-                        onDismissLicenseNotice = viewModel::clearLicenseNotice
+                        onToggleMailProxy = viewModel::setMailProxyEnabled
                     )
 
                     if (selectedTab == AppTab.EXTENSIONS) {
@@ -380,61 +320,6 @@ private fun AutoTaskShell(
                             VaultScreen(
                                 accounts = savedAccounts,
                                 onClearAll = viewModel::clearSavedAccounts
-                            )
-                        }
-                    }
-
-                    if (selectedTab == AppTab.LICENSE) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.background,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .zIndex(1f)
-                        ) {
-                            LicenseScreen(
-                                currentUser = currentUser,
-                                isAdmin = isAdmin,
-                                licenseStatus = licenseStatus,
-                                notice = licenseNotice,
-                                onActivateKey = viewModel::activateLicenseKey,
-                                onDeactivate = viewModel::deactivateLicense,
-                                onDismissNotice = viewModel::clearLicenseNotice,
-                                onSignOut = {
-                                    viewModel.stopAllTabs()
-                                    onSignOut()
-                                },
-                                onOpenAdminPanel = {
-                                    if (isAdmin) {
-                                        selectedTab = AppTab.ADMIN
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    if (isAdmin && selectedTab == AppTab.ADMIN) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.background,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .zIndex(1f)
-                        ) {
-                            AdminScreen(
-                                currentUser = currentUser,
-                                generatedKey = generatedLicenseKey,
-                                notice = licenseNotice,
-                                issuedLicensesState = issuedLicensesState,
-                                telegramConfig = telegramConfig,
-                                onGenerateKey = viewModel::generateLicenseKey,
-                                onActivateKey = viewModel::activateLicenseKey,
-                                onRevokeLicense = viewModel::revokeCloudLicense,
-                                onDeleteLicense = viewModel::deleteCloudLicense,
-                                onSaveTelegramConfig = viewModel::saveTelegramConfig,
-                                onDismissNotice = viewModel::clearLicenseNotice,
-                                onSignOut = {
-                                    viewModel.stopAllTabs()
-                                    onSignOut()
-                                }
                             )
                         }
                     }

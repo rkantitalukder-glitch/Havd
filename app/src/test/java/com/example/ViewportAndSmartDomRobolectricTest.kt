@@ -16,6 +16,9 @@ import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.extensions.ExtensionManager
 import com.example.model.Country2Fa
+import com.example.security.AccessGateState
+import com.example.security.IntegrityReport
+import com.example.security.SecurityIntegrityGuard
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -204,6 +207,9 @@ class ViewportAndSmartDomRobolectricTest {
         assertTrue(waitJs.contains("getClippedRect"))
 
         val clickJs = SmartDomEngine.buildClickElementJs(targets)
+        assertTrue(clickJs.contains("v: 4"))
+        assertTrue(clickJs.contains("parentOrHost"))
+        assertTrue(clickJs.contains("offsetHeight"))
         assertTrue(clickJs.contains("findBestHitPoint"))
         assertTrue(clickJs.contains("elementFromPoint"))
         assertTrue(clickJs.contains("scrollIntoSafeZone"))
@@ -246,27 +252,29 @@ class ViewportAndSmartDomRobolectricTest {
     }
 
     @org.junit.After
-    fun tearDownAuthOverride() {
-        testAuthUserOverride.value = null
+    fun tearDownGateOverride() {
+        testGateStateOverride.value = null
+        SecurityIntegrityGuard.testReportOverride = null
     }
 
     @Test
     fun `1-tab focus and 4-tab simultaneous lifecycle manage webviews and grid toggles cleanly`() = runBlocking {
-        val adminUser = com.example.auth.AuthenticatedUser(
-            uid = "admin-vp-001",
-            email = "rkantitalukder@gmail.com",
-            emailVerified = true,
-            displayName = "Admin VP"
+        SecurityIntegrityGuard.testReportOverride = { IntegrityReport(isCompromised = false) }
+        val approved = AccessGateState.Approved(
+            hwid = "1111-2222-3333-4444-5555",
+            verifiedAtMs = System.currentTimeMillis()
         )
-        testAuthUserOverride.value = adminUser
+        testGateStateOverride.value = approved
         val context = ApplicationProvider.getApplicationContext<Context>()
         val vm = MainViewModel(
-            deviceId = "DEV-VP-TEST",
+            deviceId = approved.hwid,
             telegramConfigRepository = TelegramConfigRepository(context),
             localAccountStore = LocalAccountStore(context),
             extensionManager = ExtensionManager.getInstance(context),
-            currentUser = adminUser
+            appContext = context,
+            autoVerifyOnInit = false
         )
+        vm.setAccessGateStateForTesting(approved)
 
         val webViews = List(4) { WebView(context) }
         try {
@@ -279,9 +287,6 @@ class ViewportAndSmartDomRobolectricTest {
                 vm.attachWebView(idx, wv)
                 WebViewLifecycleManager.applyViewportReset(wv)
             }
-
-            val testKey = vm.generateLicenseKey(com.example.license.LicenseDuration.TEN_MINUTES)
-            assertTrue(vm.activateLicenseKey(testKey))
 
             // 1-Tab scenario: Focus mode on Tab 1
             vm.setGridCompactMode(false)

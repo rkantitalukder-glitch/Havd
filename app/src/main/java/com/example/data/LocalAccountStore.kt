@@ -28,9 +28,10 @@ class LocalAccountStore(
         val SELECTED_COUNTRY = stringPreferencesKey("selected_country")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
         val TELEGRAM_JOINED_URL = stringPreferencesKey("telegram_joined_url")
-        val ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
-        val ACTIVE_LICENSE_AT = stringPreferencesKey("active_license_at")
-        val LICENSE_HISTORY_JSON = stringPreferencesKey("license_history_json")
+        val DEVICE_HWID = stringPreferencesKey("device_hwid_identity")
+        val LEGACY_ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
+        val LEGACY_ACTIVE_LICENSE_AT = stringPreferencesKey("active_license_at")
+        val LEGACY_LICENSE_HISTORY_JSON = stringPreferencesKey("license_history_json")
         val MAIL_PROXY_ENABLED = booleanPreferencesKey("mail_proxy_enabled")
     }
 
@@ -54,22 +55,26 @@ class LocalAccountStore(
         prefs[Keys.MAIL_PROXY_ENABLED] ?: false
     }
 
-    val activeLicenseRecord: Flow<com.example.license.StoredLicenseRecord> =
-        dataStore.data.map { prefs ->
-            val key = prefs[Keys.ACTIVE_LICENSE_KEY] ?: ""
-            val activatedAt = prefs[Keys.ACTIVE_LICENSE_AT]?.toLongOrNull() ?: 0L
-            val history = parseLicenseHistory(prefs[Keys.LICENSE_HISTORY_JSON] ?: "{}")
-            val resolvedAt = if (key.isNotBlank()) {
-                history[key] ?: activatedAt
-            } else {
-                0L
+    val cachedDeviceHwid: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[Keys.DEVICE_HWID]?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun saveCachedDeviceHwid(hwid: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.DEVICE_HWID]
+            if (current.isNullOrBlank()) {
+                prefs[Keys.DEVICE_HWID] = hwid
             }
-            com.example.license.StoredLicenseRecord(
-                key = key,
-                activatedAtMs = resolvedAt,
-                history = history
-            )
         }
+    }
+
+    suspend fun purgeLegacyLicenseData() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.LEGACY_ACTIVE_LICENSE_KEY)
+            prefs.remove(Keys.LEGACY_ACTIVE_LICENSE_AT)
+            prefs.remove(Keys.LEGACY_LICENSE_HISTORY_JSON)
+        }
+    }
 
     suspend fun savePassword(password: String) {
         dataStore.edit { prefs ->
@@ -95,34 +100,6 @@ class LocalAccountStore(
         }
     }
 
-    suspend fun saveActivatedLicense(normalizedKey: String, nowMs: Long = System.currentTimeMillis()): Long {
-        var resolvedAt = nowMs
-        dataStore.edit { prefs ->
-            val history = parseLicenseHistory(prefs[Keys.LICENSE_HISTORY_JSON] ?: "{}").toMutableMap()
-            val firstSeen = history[normalizedKey]
-            resolvedAt = firstSeen ?: nowMs
-            if (firstSeen == null) {
-                history[normalizedKey] = resolvedAt
-                // Bound stored history to latest 100 entries
-                if (history.size > 100) {
-                    val oldestKey = history.entries.minByOrNull { it.value }?.key
-                    if (oldestKey != null) history.remove(oldestKey)
-                }
-            }
-            prefs[Keys.ACTIVE_LICENSE_KEY] = normalizedKey
-            prefs[Keys.ACTIVE_LICENSE_AT] = resolvedAt.toString()
-            prefs[Keys.LICENSE_HISTORY_JSON] = encodeLicenseHistory(history)
-        }
-        return resolvedAt
-    }
-
-    suspend fun clearActivatedLicense() {
-        dataStore.edit { prefs ->
-            prefs.remove(Keys.ACTIVE_LICENSE_KEY)
-            prefs.remove(Keys.ACTIVE_LICENSE_AT)
-        }
-    }
-
     suspend fun upsertSavedAccount(record: SavedAccountRecord) {
         dataStore.edit { prefs ->
             val current = parseAccountsJson(prefs[Keys.SAVED_ACCOUNTS_JSON] ?: "[]").toMutableList()
@@ -143,30 +120,6 @@ class LocalAccountStore(
         dataStore.edit { prefs ->
             prefs[Keys.SAVED_ACCOUNTS_JSON] = "[]"
         }
-    }
-
-    private fun parseLicenseHistory(raw: String): Map<String, Long> {
-        return try {
-            val obj = JSONObject(raw)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = obj.optLong(k, 0L)
-                    if (v > 0L) put(k, v)
-                }
-            }
-        } catch (_: Exception) {
-            emptyMap()
-        }
-    }
-
-    private fun encodeLicenseHistory(map: Map<String, Long>): String {
-        val obj = JSONObject()
-        for ((k, v) in map) {
-            obj.put(k, v)
-        }
-        return obj.toString()
     }
 
     private fun parseAccountsJson(raw: String): List<SavedAccountRecord> {

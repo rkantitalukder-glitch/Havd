@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Looper
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
-import com.example.auth.AuthenticatedUser
 import com.example.automation.AutomationFlowState
 import com.example.automation.BrowserProfileCatalog
 import com.example.automation.DeviceProfileCatalog
@@ -16,18 +15,17 @@ import com.example.automation.ViewportConfig
 import com.example.automation.WebViewLifecycleManager
 import com.example.automation.WebViewHealthState
 import com.example.automation.WebViewStateDetector
-import com.example.data.CloudActivationResult
-import com.example.data.CloudLicenseState
-import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
 import com.example.extensions.ExtensionManager
-import com.example.license.LicenseDuration
 import com.example.model.Country2Fa
+import com.example.security.AccessGateState
+import com.example.security.GitHubAccessClient
+import com.example.security.HwidProvider
+import com.example.security.IntegrityReport
+import com.example.security.SecurityIntegrityGuard
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -38,6 +36,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -53,43 +52,75 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class AutomationReliabilityRobolectricTest {
 
-    private class FakeLicenseRepository : LicenseRepository(db = null) {
-        val statusFlow = MutableSharedFlow<CloudLicenseState>(replay = 1)
-        var nextActivationResult: CloudActivationResult = CloudActivationResult.CloudUnavailable("offline")
-
-        override fun observeLicenseStatus(
-            keyCode: String,
-            deviceId: String,
-            uid: String
-        ): Flow<CloudLicenseState> = statusFlow
-
-        override suspend fun activateCloudLicense(
-            normalizedKey: String,
-            deviceId: String,
-            uid: String,
-            email: String,
-            duration: LicenseDuration,
-            nowMs: Long
-        ): CloudActivationResult = nextActivationResult
+    @After
+    fun resetSecurityOverride() {
+        SecurityIntegrityGuard.testReportOverride = null
     }
 
     @Test
-    fun `realtime admin delete and revoke immediately stop running tabs and clear license`() = runBlocking {
+    fun `live github gate checks force update before userkey, enforces fail-closed, and stops running tabs on live revocation`() = runBlocking {
+        SecurityIntegrityGuard.testReportOverride = { IntegrityReport(isCompromised = false) }
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val fakeRepo = FakeLicenseRepository()
-        val adminUser = AuthenticatedUser(
-            uid = "admin-rt-001",
-            email = "rkantitalukder@gmail.com",
-            emailVerified = true,
-            displayName = "Admin RT"
-        )
+        val store = LocalAccountStore(context)
+        val permanentHwid = HwidProvider.resolvePermanentHwid(context, store)
+
+        var updateEnabledFlag = false
+        var allowHwidInList = true
+        var failServer500 = false
+        val callOrder = mutableListOf<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val url = chain.request().url.toString()
+                val req = chain.request()
+                val (code, bodyText) = when {
+                    failServer500 -> 500 to "Internal Error"
+                    url.contains("Update.json") -> {
+                        callOrder.add("Update.json")
+                        val json = """{"updateEnabled":$updateEnabledFlag,"version":"3.0","title":"Update Required","message":"Update now"}"""
+                        if (url.contains("api.github.com")) {
+                            val b64 = android.util.Base64.encodeToString(json.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                            200 to JSONObject().apply {
+                                put("encoding", "base64")
+                                put("content", b64)
+                            }.toString()
+                        } else {
+                            200 to json
+                        }
+                    }
+                    url.contains("Userkey.txt") -> {
+                        callOrder.add("Userkey.txt")
+                        val txt = if (allowHwidInList) "# active\n$permanentHwid\n" else "# empty\nAAAA-BBBB-CCCC-DDDD-EEEE\n"
+                        if (url.contains("api.github.com")) {
+                            val b64 = android.util.Base64.encodeToString(txt.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                            200 to JSONObject().apply {
+                                put("encoding", "base64")
+                                put("content", b64)
+                            }.toString()
+                        } else {
+                            200 to txt
+                        }
+                    }
+                    else -> 404 to ""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(bodyText.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
         val vm = MainViewModel(
-            deviceId = "DEV-RT-DELETE",
+            deviceId = permanentHwid,
             telegramConfigRepository = TelegramConfigRepository(context),
-            localAccountStore = LocalAccountStore(context),
+            localAccountStore = store,
             extensionManager = ExtensionManager.getInstance(context),
-            currentUser = adminUser,
-            licenseRepository = fakeRepo
+            appContext = context,
+            gitHubAccessClient = GitHubAccessClient(mockHttp),
+            autoVerifyOnInit = false
         )
         val webViews = List(4) { WebView(context) }
         try {
@@ -98,37 +129,38 @@ class AutomationReliabilityRobolectricTest {
                 vm.attachWebView(idx, wv)
             }
 
-            val key = vm.generateLicenseKey(LicenseDuration.DAYS_7)
-            assertTrue(vm.activateLicenseKey(key))
-            assertTrue(vm.currentLicenseStatus().isValid)
+            // 1. Approved live evaluation (Update.json checked BEFORE Userkey.txt)
+            val s1 = vm.evaluateAccessNow(nowMs = 1_000L)
+            assertTrue("Expected Approved state, got $s1", s1 is AccessGateState.Approved)
+            assertEquals(listOf("Update.json", "Userkey.txt"), callOrder)
 
             vm.startAllTabs("MetaPass123", Country2Fa.BD)
             repeat(20) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 if (vm.tabStates.value.all { it.isRunning }) return@repeat
-                delay(100L)
+                delay(80L)
             }
-            assertTrue("All 4 tabs should be running before key deletion", vm.tabStates.value.all { it.isRunning })
+            assertTrue("All 4 tabs should run once approved", vm.tabStates.value.all { it.isRunning })
 
-            // Admin deletes the key in Firestore -> revoke handler still stops active session cleanly
-            fakeRepo.statusFlow.emit(CloudLicenseState.Deleted)
-            repeat(30) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
-                if (!vm.anyTabRunning.value && vm.licenseNotice.value?.second == true) {
-                    return@repeat
-                }
-                delay(60L)
-            }
+            // 2. Live HWID removal immediately stops all running tabs
+            allowHwidInList = false
+            val s2 = vm.evaluateAccessNow(nowMs = 2_000L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("Expected DeviceLocked after live removal, got $s2", s2 is AccessGateState.DeviceLocked)
+            assertFalse("Tabs must stop when HWID is revoked", vm.anyTabRunning.value)
+            assertTrue(vm.tabStates.value.none { it.isRunning })
 
-            assertFalse("Tabs must stop when admin deletes license key", vm.anyTabRunning.value)
-            assertTrue("Every tab must be stopped", vm.tabStates.value.none { it.isRunning })
-            assertEquals(true, vm.licenseNotice.value?.second)
+            // 3. Force Update enabled takes priority over Userkey.txt
+            allowHwidInList = true
+            updateEnabledFlag = true
+            val s3 = vm.evaluateAccessNow(nowMs = 3_000L)
+            assertTrue("Expected ForceUpdate when updateEnabled=true, got $s3", s3 is AccessGateState.ForceUpdate)
 
-            // Under temporary open access, tabs can still start cleanly without a key
-            assertTrue(vm.currentLicenseStatus().isValid)
-            vm.startTab(0, "MetaPass123", Country2Fa.BD)
-            assertTrue(vm.tabStates.value[0].isRunning)
-            vm.stopTab(0)
+            // 4. Server error fails closed
+            updateEnabledFlag = false
+            failServer500 = true
+            val s4 = vm.evaluateAccessNow(nowMs = 4_000L)
+            assertTrue("Server failure must fail closed, got $s4", s4 is AccessGateState.DeviceLocked)
         } finally {
             vm.stopAllTabs()
             webViews.forEachIndexed { idx, wv ->

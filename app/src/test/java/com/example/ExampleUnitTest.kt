@@ -560,35 +560,62 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `license manager validates, rejects tampered keys, and enforces all 6 plan durations`() {
-        val plans = com.example.license.LicenseDuration.entries
-        assertEquals(listOf("10 Mins", "20 Mins", "7 Days", "15 Days", "30 Days", "Lifetime"), plans.map { it.label })
+    fun `hwid provider computes deterministic 20-char grouped code and github client uses strict line matching`() {
+        val h1 = com.example.security.HwidProvider.computeHwid(
+            androidId = "abc123def456",
+            board = "kalama",
+            brand = "samsung",
+            device = "dm1q",
+            hardware = "qcom",
+            manufacturer = "samsung",
+            model = "SM-S911B",
+            product = "dm1qxxx"
+        )
+        val h2 = com.example.security.HwidProvider.computeHwid(
+            androidId = "abc123def456",
+            board = "kalama",
+            brand = "samsung",
+            device = "dm1q",
+            hardware = "qcom",
+            manufacturer = "samsung",
+            model = "SM-S911B",
+            product = "dm1qxxx"
+        )
+        val hDifferent = com.example.security.HwidProvider.computeHwid(
+            androidId = "different_id",
+            board = "kalama",
+            brand = "samsung",
+            device = "dm1q",
+            hardware = "qcom",
+            manufacturer = "samsung",
+            model = "SM-S911B",
+            product = "dm1qxxx"
+        )
+        assertEquals(h1, h2)
+        assertTrue("Expected XXXX-XXXX-XXXX-XXXX-XXXX format, got $h1", com.example.security.HwidProvider.isFormattedHwid(h1))
+        assertFalse(h1 == hDifferent)
+        assertFalse(com.example.security.HwidProvider.isFormattedHwid("SHORT-KEY"))
 
-        val now = 1_700_000_000_000L
-        plans.forEach { plan ->
-            val key = com.example.license.LicenseManager.generateKey(plan, issuedAtMs = now)
-            assertEquals(plan, com.example.license.LicenseManager.parseDuration(key))
+        val keyList = """
+            # Registered active devices
+            ${hDifferent.lowercase()}
+              $h1  
+        """.trimIndent()
+        assertTrue(com.example.security.GitHubAccessClient.isHwidAuthorizedInUserKeyList(keyList, h1))
+        assertTrue(com.example.security.GitHubAccessClient.isHwidAuthorizedInUserKeyList(keyList, hDifferent))
+        assertFalse(com.example.security.GitHubAccessClient.isHwidAuthorizedInUserKeyList("# $h1", h1))
+        assertFalse(com.example.security.GitHubAccessClient.isHwidAuthorizedInUserKeyList(h1.dropLast(1), h1))
 
-            val active = com.example.license.LicenseManager.validateKey(key, activatedAtMs = now, nowMs = now + 5_000L)
-            assertTrue("Expected ${plan.label} key active shortly after activation", active.isValid)
-            assertFalse(active.isExpired)
-
-            val durationMs = plan.durationMs
-            if (durationMs != null) {
-                val expired = com.example.license.LicenseManager.validateKey(key, activatedAtMs = now, nowMs = now + durationMs)
-                assertFalse("Expected ${plan.label} key expired at boundary", expired.isValid)
-                assertTrue(expired.isExpired)
-            } else {
-                val farFuture = com.example.license.LicenseManager.validateKey(key, activatedAtMs = now, nowMs = now + 3650L * 86_400_000L)
-                assertTrue("Lifetime key must remain valid indefinitely", farFuture.isValid)
-            }
-
-            // Tampering one character in signature must fail validation
-            val tampered = key.dropLast(1) + if (key.last() == 'A') 'B' else 'A'
-            assertNull(com.example.license.LicenseManager.parseDuration(tampered))
-            val tamperedStatus = com.example.license.LicenseManager.validateKey(tampered, activatedAtMs = now, nowMs = now)
-            assertFalse(tamperedStatus.isValid)
-        }
+        val scheme = com.example.security.EndpointAssembler.scheme()
+        assertEquals("https://", scheme)
+        val userKeyApi = com.example.security.EndpointAssembler.userKeyApiUrl(1234L)
+        val updateApi = com.example.security.EndpointAssembler.updateApiUrl(1234L)
+        assertTrue(userKeyApi.startsWith("https://"))
+        assertTrue(updateApi.startsWith("https://"))
+        assertFalse(userKeyApi == updateApi)
+        assertEquals(64, com.example.security.EndpointAssembler.expectedSignerSha256().length)
+        assertTrue(com.example.security.EndpointAssembler.telegramAdminUrl().startsWith("https://"))
+        assertTrue(com.example.security.EndpointAssembler.telegramUpdateFallbackUrl().startsWith("https://"))
     }
 
     @Test
@@ -633,15 +660,71 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `admin access policy strictly allows verified authorized admin emails and rejects users or unverified accounts`() {
-        assertTrue(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("rkantitalukder@gmail.com", emailVerified = true))
-        assertTrue(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin(" RkantiTalukder@gmail.com ", emailVerified = true))
-        assertTrue(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("sarkershraboni28@gmail.com", emailVerified = true))
-        assertFalse(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("rkantitalukder@gmail.com", emailVerified = false))
-        assertFalse(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("sarkershraboni28@gmail.com", emailVerified = false))
-        assertFalse(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("normaluser@gmail.com", emailVerified = true))
-        assertFalse(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin("", emailVerified = true))
-        assertFalse(com.example.auth.AdminAccessPolicy.isAuthorizedAdmin(null, emailVerified = true))
+    fun `security signature inspector and muse settle, phone delete guard, and vault rescue helpers work safely`() {
+        val expectedSigner = com.example.security.EndpointAssembler.expectedSignerSha256()
+        assertTrue(
+            com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
+                actualSha256List = listOf(expectedSigner.lowercase()),
+                expectedAuthorizedHashes = setOf(expectedSigner),
+                isRobolectricRuntime = false
+            ).first
+        )
+        assertFalse(
+            com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
+                actualSha256List = listOf("0".repeat(64)),
+                expectedAuthorizedHashes = setOf(expectedSigner),
+                isRobolectricRuntime = false
+            ).first
+        )
+        assertFalse(
+            com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
+                actualSha256List = emptyList(),
+                expectedAuthorizedHashes = setOf(expectedSigner),
+                isRobolectricRuntime = false
+            ).first
+        )
+
+        // Muse post-OTP settle must immediately exit as soon as Sign up card appears
+        assertTrue(
+            WebViewAutomationEngine.shouldExitMusePostOtpSettle(
+                isWaitlistVisible = false,
+                isMetaSignUpCardVisible = true,
+                hasSignUpButton = true
+            )
+        )
+        assertFalse(
+            WebViewAutomationEngine.shouldExitMusePostOtpSettle(
+                isWaitlistVisible = false,
+                isMetaSignUpCardVisible = true,
+                hasSignUpButton = false
+            )
+        )
+
+        // Accidental phone delete protection must catch all mobile/phone deletion prompts
+        assertTrue(WebViewAutomationEngine.isAccidentalPhoneDeleteScreen("delete phone number? you'll no longer be able to use this phone"))
+        assertFalse(WebViewAutomationEngine.isAccidentalPhoneDeleteScreen("delete email? you will no longer get notifications"))
+
+        // Emergency Vault rescue saves if emailDeleted or 2FA confirmed with key + phone
+        assertTrue(
+            WebViewAutomationEngine.shouldEmergencyPersistToVault(
+                savedToVault = false,
+                emailDeleted = false,
+                twoFactorConfirmed = true,
+                twoFactorKey = "JBSWY3DPEHPK3PXP",
+                phone2faNational = "01712345678",
+                phone2fa = ""
+            )
+        )
+        assertFalse(
+            WebViewAutomationEngine.shouldEmergencyPersistToVault(
+                savedToVault = true,
+                emailDeleted = true,
+                twoFactorConfirmed = true,
+                twoFactorKey = "JBSWY3DPEHPK3PXP",
+                phone2faNational = "01712345678",
+                phone2fa = "+8801712345678"
+            )
+        )
     }
 
     @Test

@@ -92,7 +92,6 @@ import com.example.R
 import com.example.automation.TabThreadPool
 import com.example.automation.ViewportConfig
 import com.example.automation.WebViewLifecycleManager
-import com.example.license.LicenseStatus
 import com.example.model.Country2Fa
 import com.example.model.RunnerTabUiState
 import com.example.model.TelegramChannelConfig
@@ -810,6 +809,7 @@ private fun layoutMultiContainers(
             if (container.alpha != 1f) container.alpha = 1f
             if (container.visibility != View.VISIBLE) container.visibility = View.VISIBLE
             container.allowUserTouch = isRunnerVisible
+            if (forceRefresh) container.syncWebViewScale(force = true)
         }
         if (isRunnerVisible) {
             host.webViews.forEach { wv ->
@@ -865,13 +865,9 @@ fun RunnerScreen(
     onStopAll: () -> Unit,
     onWipeTab: (Int) -> Unit,
     onClearTabLogs: (Int) -> Unit,
-    licenseStatus: LicenseStatus = LicenseStatus(isValid = false),
-    licenseNotice: Pair<String, Boolean>? = null,
     mailProxyEnabled: Boolean = false,
     activeProxyLabel: String = "Direct",
     onToggleMailProxy: (Boolean) -> Unit = {},
-    onOpenLicense: () -> Unit = {},
-    onDismissLicenseNotice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val safeIndex = activeTabIndex.coerceIn(0, (tabStates.size - 1).coerceAtLeast(0))
@@ -1270,53 +1266,6 @@ fun RunnerScreen(
                                     maxLines = 1,
                                     softWrap = false
                                 )
-                            }
-                        }
-                    }
-
-                    if (com.example.viewmodel.MainViewModel.LICENSE_GATE_ENABLED) {
-                        val licValid = licenseStatus.isValid
-                        Surface(
-                            color = if (licValid) EmeraldContainer.copy(alpha = 0.68f) else CrimsonContainer.copy(alpha = 0.68f),
-                            shape = proxyShape,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .bouncePressScale()
-                                .clip(proxyShape)
-                                .border(
-                                    1.dp,
-                                    if (licValid) EmeraldPrimary.copy(alpha = 0.55f) else CrimsonError.copy(alpha = 0.55f),
-                                    proxyShape
-                                )
-                                .clickable { onOpenLicense() }
-                                .testTag("runner_license_pill")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 9.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = AppIcons.VpnKey,
-                                        contentDescription = "Manage license key",
-                                        tint = if (licValid) EmeraldBright else Color(0xFFFCA5A5),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = if (licValid) {
-                                            licenseStatus.duration?.code ?: "OK"
-                                        } else {
-                                            "Key"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (licValid) EmeraldBright else Color(0xFFFCA5A5),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
                             }
                         }
                     }
@@ -1789,53 +1738,6 @@ fun RunnerScreen(
                 }
             }
 
-            if (com.example.viewmodel.MainViewModel.LICENSE_GATE_ENABLED && licenseNotice != null && licenseNotice.second) {
-                Surface(
-                    color = CrimsonContainer.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .border(1.dp, CrimsonError.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                        .testTag("runner_license_notice")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = licenseNotice.first,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFEE2E2),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
-                                onDismissLicenseNotice()
-                                onOpenLicense()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Activate", color = SunsetOrange, fontWeight = FontWeight.Bold)
-                        }
-                        IconButton(
-                            onClick = onDismissLicenseNotice,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Close,
-                                contentDescription = "Dismiss",
-                                tint = Color(0xFFFEE2E2),
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
             // 5. Quad View (T1-T4) 2x2 Rounded Glass Panes (or Focus Mode)
             Box(
                 modifier = Modifier
@@ -1888,7 +1790,7 @@ fun RunnerScreen(
                         )
                         root.post {
                             layoutMultiContainers(host, host.isSplitView, host.safeIndex, host.isRunnerVisible, forceRefresh = true)
-                            containers.forEach { it.syncWebViewScale() }
+                            containers.forEach { it.syncWebViewScale(force = true) }
                         }
                         hostHolder = host
                         root
