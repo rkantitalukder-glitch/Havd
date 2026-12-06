@@ -133,7 +133,14 @@ fun DeviceLicenseGateScreen(
 
     val heroSubtitle = when (gateState) {
         is AccessGateState.Checking -> "Please wait while META AUTO PRO securely checks your license."
-        is AccessGateState.Tampered -> "App integrity or environment verification failed. Please install the official release."
+        is AccessGateState.Tampered -> {
+            val reasonText = gateState.reasons.filter { it.isNotBlank() }.joinToString(" • ")
+            if (reasonText.isNotEmpty()) {
+                "App integrity check failed ($reasonText). Please install the official release."
+            } else {
+                "App integrity or environment verification failed. Please install the official release."
+            }
+        }
         is AccessGateState.DeviceLocked -> gateState.reason
         is AccessGateState.ForceUpdate -> "A required update must be installed before continuing."
         is AccessGateState.Approved -> "License verified."
@@ -669,10 +676,17 @@ fun DeviceLicenseGateScreen(
                         }
                         Text(
                             text = buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color(0xFFE5EAFF), fontWeight = FontWeight.Bold)) {
-                                    append("Activation required. ")
+                                if (isTampered) {
+                                    withStyle(SpanStyle(color = Color(0xFFFFD18A), fontWeight = FontWeight.Bold)) {
+                                        append("Security notice. ")
+                                    }
+                                    append("Install the official APK build without third-party re-signing or hooking tools, then tap Verify Access.")
+                                } else {
+                                    withStyle(SpanStyle(color = Color(0xFFE5EAFF), fontWeight = FontWeight.Bold)) {
+                                        append("Activation required. ")
+                                    }
+                                    append("Copy your device ID and send it to the administrator on Telegram to request license activation.")
                                 }
-                                append("Copy your device ID and send it to the administrator on Telegram to request license activation.")
                             },
                             fontFamily = DmSansFontFamily,
                             fontSize = 11.5.sp,

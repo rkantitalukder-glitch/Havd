@@ -662,24 +662,26 @@ class ExampleUnitTest {
     @Test
     fun `security signature inspector and muse settle, phone delete guard, and vault rescue helpers work safely`() {
         val expectedSigner = com.example.security.EndpointAssembler.expectedSignerSha256()
+        val authorizedSigners = com.example.security.SecurityIntegrityGuard.authorizedSignerHashes()
+        assertTrue(authorizedSigners.contains(expectedSigner))
         assertTrue(
             com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
                 actualSha256List = listOf(expectedSigner.lowercase()),
-                expectedAuthorizedHashes = setOf(expectedSigner),
+                expectedAuthorizedHashes = authorizedSigners,
                 isRobolectricRuntime = false
             ).first
         )
         assertFalse(
             com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
                 actualSha256List = listOf("0".repeat(64)),
-                expectedAuthorizedHashes = setOf(expectedSigner),
+                expectedAuthorizedHashes = authorizedSigners,
                 isRobolectricRuntime = false
             ).first
         )
         assertFalse(
             com.example.security.SecurityIntegrityGuard.inspectSignatureHashes(
                 actualSha256List = emptyList(),
-                expectedAuthorizedHashes = setOf(expectedSigner),
+                expectedAuthorizedHashes = authorizedSigners,
                 isRobolectricRuntime = false
             ).first
         )

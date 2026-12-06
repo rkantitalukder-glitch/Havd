@@ -58,9 +58,16 @@ object SecurityIntegrityGuard {
         )
     }
 
+    internal fun authorizedSignerHashes(): Set<String> {
+        return (BuildSignerSeal.authorizedSignerHashes() + EndpointAssembler.expectedSignerSha256())
+            .map { it.trim().replace(":", "").uppercase(Locale.US) }
+            .filter { it.length == 64 }
+            .toSet()
+    }
+
     internal fun inspectSignatureHashes(
         actualSha256List: List<String>,
-        expectedAuthorizedHashes: Set<String> = setOf(EndpointAssembler.expectedSignerSha256()),
+        expectedAuthorizedHashes: Set<String> = authorizedSignerHashes(),
         isRobolectricRuntime: Boolean = isRobolectricEnvironment()
     ): Pair<Boolean, String?> {
         if (actualSha256List.isEmpty()) {
@@ -89,21 +96,22 @@ object SecurityIntegrityGuard {
         val hashes = runCatching {
             val pm = context.packageManager
             val pkgName = context.packageName
-            val signatures: Array<Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
                 val signingInfo = info.signingInfo
                 if (signingInfo == null) {
-                    null
-                } else if (signingInfo.hasMultipleSigners()) {
-                    signingInfo.apkContentsSigners
+                    emptyList()
                 } else {
-                    signingInfo.signingCertificateHistory
+                    val collected = mutableListOf<Signature>()
+                    signingInfo.apkContentsSigners?.let { collected.addAll(it) }
+                    signingInfo.signingCertificateHistory?.let { collected.addAll(it) }
+                    collected.distinctBy { it.toByteArray().contentHashCode() }
                 }
             } else {
-                pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures
+                pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures.orEmpty().toList()
             }
             val digest = MessageDigest.getInstance("SHA-256")
-            signatures.orEmpty().map { sig ->
+            signatures.map { sig ->
                 digest.digest(sig.toByteArray())
                     .joinToString("") { "%02X".format(Locale.US, it) }
             }
